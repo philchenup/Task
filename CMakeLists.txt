@@ -20,16 +20,46 @@ endif()
    
 find_package(Eigen3 3.3.2 REQUIRED)
 find_package(OpenGL REQUIRED)
-find_package(GLEW REQUIRED)
-#set(GLEW_INCLUDE_DIRS ${GLEW_INCLUDE_DIR})
-set(GLEW_INCLUDE_DIRS "C:/src/vcpkg/packages/glew_x86-windows/include")
 
-if(NOT GLEW_USE_STATIC_LIBS)
-    #set(GLEW_LIBRARIES ${GLEW_SHARED_LIBRARY})
-    set(GLEW_LIBRARIES "C:/src/vcpkg/packages/glew_x86-windows/lib")
+# FindGLEW.cmake checks GLEW_INCLUDE_DIRS and GLEW_LIBRARIES inside
+# find_package(), and overwrites those two variables from the search results.
+# Seed the inputs it actually reads so the REQUIRED check can succeed.
+set(GLEW_ROOT "E:/3rdParty/glew-2.3.0")
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(_GLEW_ARCH "Win32")
 else()
-    #set(GLEW_LIBRARIES ${GLEW_STATIC_LIBRARY})
-    set(GLEW_LIBRARIES "C:/src/vcpkg/packages/glew_x86-windows/lib")
+    set(_GLEW_ARCH "x64")
+endif()
+set(_GLEW_LIB_DIR "${GLEW_ROOT}/lib/Release/${_GLEW_ARCH}")
+
+foreach(_glew_var IN ITEMS
+        GLEW_INCLUDE_DIR
+        GLEW_LIBRARY
+        GLEW_SHARED_LIBRARY
+        GLEW_STATIC_LIBRARY
+        GLEW_SHARED_LIBRARY_RELEASE
+        GLEW_SHARED_LIBRARY_DEBUG
+        GLEW_STATIC_LIBRARY_RELEASE
+        GLEW_STATIC_LIBRARY_DEBUG)
+    unset(${_glew_var} CACHE)
+endforeach()
+
+set(GLEW_INCLUDE_DIR "${GLEW_ROOT}/include" CACHE PATH "GLEW include directory" FORCE)
+set(GLEW_SHARED_LIBRARY_RELEASE "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
+set(GLEW_SHARED_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
+set(GLEW_STATIC_LIBRARY_RELEASE "${_GLEW_LIB_DIR}/glew32s.lib" CACHE FILEPATH "GLEW static library" FORCE)
+set(GLEW_STATIC_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32s.lib" CACHE FILEPATH "GLEW static library" FORCE)
+if(GLEW_STATIC AND NOT DEFINED GLEW_USE_STATIC_LIBS)
+    set(GLEW_USE_STATIC_LIBS TRUE)
+endif()
+
+find_package(GLEW REQUIRED)
+
+set(GLEW_INCLUDE_DIRS "${GLEW_ROOT}/include")
+if(NOT GLEW_USE_STATIC_LIBS)
+    set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32.lib")
+else()
+    set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32s.lib")
 endif()
 find_package(glfw3 3.1.2 REQUIRED)
 find_package(OpenCV 4.0.0 REQUIRED)
@@ -111,6 +141,7 @@ endif()
 # Include Directories
 include_directories("${CMAKE_SOURCE_DIR}/include")
 include_directories("${CMAKE_SOURCE_DIR}/third_party")
+include_directories("${GLEW_INCLUDE_DIRS}")
 
 # Sub Directories
 add_subdirectory(src)
