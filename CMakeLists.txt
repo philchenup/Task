@@ -153,6 +153,22 @@ include_directories("${CMAKE_SOURCE_DIR}/include")
 include_directories("${CMAKE_SOURCE_DIR}/third_party")
 include_directories("${GLEW_INCLUDE_DIRS}")
 include_directories("${GLFW_INCLUDE_DIR}")
+# src/CMakeLists.txt uses add_library(srt3d STATIC ...), which writes only a
+# .lib. Build that library as a DLL and export its symbols for the examples.
+set(BUILD_SHARED_LIBS ON)
+set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+function(add_library name)
+    if("${ARGV1}" STREQUAL "STATIC")
+        list(REMOVE_AT ARGN 0)
+        _add_library(${name} SHARED ${ARGN})
+    else()
+        _add_library(${name} ${ARGN})
+    endif()
+endfunction()
+
+message(STATUS "Building srt3d as a shared library (DLL)")
+
 # Sub Directories
 add_subdirectory(src)
 add_subdirectory(examples)
