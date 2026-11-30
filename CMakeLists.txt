@@ -1,15 +1,16 @@
 cmake_minimum_required(VERSION 3.10)
-
 # A Sparse Region-Based 3D Object Tracking Approach for the Real World
 # =============================================================================
 project(SRT3D)
 
+# find_package() otherwise ignores <PackageName>_ROOT (CMP0074, CMake 3.12+).
+if(POLICY CMP0074)
+    cmake_policy(SET CMP0074 NEW)
+endif()
 
 # Options
 # =============================================================================
 option(USE_AZURE_KINECT "Use azure kinect"           OFF)
-
-
 # Libraries
 # =============================================================================
 if (WIN32)
@@ -20,18 +21,16 @@ endif()
    
 find_package(Eigen3 3.3.2 REQUIRED)
 find_package(OpenGL REQUIRED)
-
 # FindGLEW.cmake checks GLEW_INCLUDE_DIRS and GLEW_LIBRARIES inside
 # find_package(), and overwrites those two variables from the search results.
 # Seed the inputs it actually reads so the REQUIRED check can succeed.
-set(GLEW_ROOT "E:/3rdParty/glew-2.3.0")
+set(GLEW_ROOT "E:/3rdParty/glew")
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     set(_GLEW_ARCH "Win32")
 else()
     set(_GLEW_ARCH "x64")
 endif()
 set(_GLEW_LIB_DIR "${GLEW_ROOT}/lib/Release/${_GLEW_ARCH}")
-
 foreach(_glew_var IN ITEMS
         GLEW_INCLUDE_DIR
         GLEW_LIBRARY
@@ -43,7 +42,6 @@ foreach(_glew_var IN ITEMS
         GLEW_STATIC_LIBRARY_DEBUG)
     unset(${_glew_var} CACHE)
 endforeach()
-
 set(GLEW_INCLUDE_DIR "${GLEW_ROOT}/include" CACHE PATH "GLEW include directory" FORCE)
 set(GLEW_SHARED_LIBRARY_RELEASE "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
 set(GLEW_SHARED_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
@@ -52,30 +50,24 @@ set(GLEW_STATIC_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32s.lib" CACHE FILEPATH "GLE
 if(GLEW_STATIC AND NOT DEFINED GLEW_USE_STATIC_LIBS)
     set(GLEW_USE_STATIC_LIBS TRUE)
 endif()
-
 find_package(GLEW REQUIRED)
-
 set(GLEW_INCLUDE_DIRS "${GLEW_ROOT}/include")
 if(NOT GLEW_USE_STATIC_LIBS)
     set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32.lib")
 else()
     set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32s.lib")
 endif()
-
 # Official GLFW Windows binaries do not ship glfw3Config.cmake, so
-# find_package(glfw3) cannot succeed from this prefix. lib-static-ucrt
-# matches the /MT runtime selected above.
+# find_package(glfw3) cannot succeed from this prefix.
 set(GLFW_ROOT "E:/3rdParty/glfw-3.5.1/glfw-3.5.1")
 set(GLFW_INCLUDE_DIR "${GLFW_ROOT}/include")
-set(GLFW_LIBRARY "${GLFW_ROOT}/lib-static-ucrt/glfw3.lib")
-
+set(GLFW_LIBRARY "${GLFW_ROOT}/lib/glfw3.lib")
 if(NOT EXISTS "${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
     message(FATAL_ERROR "GLFW header not found: ${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
 endif()
 if(NOT EXISTS "${GLFW_LIBRARY}")
     message(FATAL_ERROR "GLFW library not found: ${GLFW_LIBRARY}")
 endif()
-
 if(NOT TARGET glfw)
     add_library(glfw UNKNOWN IMPORTED)
     set_target_properties(glfw PROPERTIES
@@ -85,29 +77,23 @@ if(NOT TARGET glfw)
         set_property(TARGET glfw APPEND PROPERTY INTERFACE_LINK_LIBRARIES gdi32 user32 shell32)
     endif()
 endif()
-
 set(glfw3_FOUND TRUE)
 set(GLFW_FOUND TRUE)
 set(GLFW_LIBRARIES "${GLFW_LIBRARY}")
 message(STATUS "Using GLFW include: ${GLFW_INCLUDE_DIR}")
 message(STATUS "Using GLFW library: ${GLFW_LIBRARY}")
-
 find_package(OpenCV 4.12.0 REQUIRED)
 if(USE_AZURE_KINECT)
     find_package(K4A 1.3.0 REQUIRED)
 endif()
-
 find_package(OpenMP)
 if(OPENMP_FOUND)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
 endif()
-
-
 # Compiler Settings
 # =============================================================================
-
 # Default settings
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
@@ -120,7 +106,6 @@ endif()
 if(HAS_MTUNE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mtune=native")
 endif()
-
 # Debug settings
 check_cxx_compiler_flag(-ggdb HAS_GGDB)
 check_cxx_compiler_flag(-Z7 HAS_Z7)
@@ -138,7 +123,6 @@ if(HAS_OD)
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -Od")
 endif()
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -Wall")
-
 # Release settings
 check_cxx_compiler_flag(-Ob3 HAS_OB3)
 check_cxx_compiler_flag(-O3 HAS_O3)
@@ -154,7 +138,6 @@ elseif(HAS_O2)
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O2")
 endif()
 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -DNDEBUG")
-
 # OS settings
 if (WIN32)
     if(OPENMP_FOUND)
@@ -163,17 +146,13 @@ if (WIN32)
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -MT")
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -MTd")
 endif()
-
-
 # Directories
 # =============================================================================
-
 # Include Directories
 include_directories("${CMAKE_SOURCE_DIR}/include")
 include_directories("${CMAKE_SOURCE_DIR}/third_party")
 include_directories("${GLEW_INCLUDE_DIRS}")
 include_directories("${GLFW_INCLUDE_DIR}")
-
 # Sub Directories
 add_subdirectory(src)
 add_subdirectory(examples)
