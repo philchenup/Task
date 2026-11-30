@@ -65,7 +65,36 @@ endif()
 message(STATUS "Using GLEW include: ${GLEW_INCLUDE_DIRS}")
 message(STATUS "Using GLEW library: ${GLEW_LIBRARIES}")
 
-find_package(glfw3 3.1.2 REQUIRED)
+# The official GLFW Windows binaries do not ship glfw3Config.cmake.
+# lib-static-ucrt matches the /MT runtime selected above.
+set(GLFW_ROOT "E:/3rdParty/glfw-3.5.1/glfw-3.5.1")
+set(GLFW_INCLUDE_DIR "${GLFW_ROOT}/include")
+set(GLFW_LIBRARY "${GLFW_ROOT}/lib-static-ucrt/glfw3.lib")
+
+if(NOT EXISTS "${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
+    message(FATAL_ERROR "GLFW header not found: ${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
+endif()
+if(NOT EXISTS "${GLFW_LIBRARY}")
+    message(FATAL_ERROR "GLFW library not found: ${GLFW_LIBRARY}")
+endif()
+
+if(NOT TARGET glfw)
+    add_library(glfw UNKNOWN IMPORTED)
+    set_target_properties(glfw PROPERTIES
+        IMPORTED_LOCATION "${GLFW_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${GLFW_INCLUDE_DIR}")
+    if(WIN32)
+        set_property(TARGET glfw APPEND PROPERTY INTERFACE_LINK_LIBRARIES gdi32 user32 shell32)
+    endif()
+endif()
+
+set(glfw3_FOUND TRUE)
+set(GLFW_FOUND TRUE)
+set(GLFW_LIBRARIES "${GLFW_LIBRARY}")
+
+message(STATUS "Using GLFW include: ${GLFW_INCLUDE_DIR}")
+message(STATUS "Using GLFW library: ${GLFW_LIBRARY}")
+
 find_package(OpenCV 4.0.0 REQUIRED)
 if(USE_AZURE_KINECT)
     find_package(K4A 1.3.0 REQUIRED)
@@ -146,6 +175,7 @@ endif()
 include_directories("${CMAKE_SOURCE_DIR}/include")
 include_directories("${CMAKE_SOURCE_DIR}/third_party")
 include_directories("${GLEW_INCLUDE_DIRS}")
+include_directories("${GLFW_INCLUDE_DIR}")
 
 # Sub Directories
 add_subdirectory(src)
