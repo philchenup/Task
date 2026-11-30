@@ -10,7 +10,7 @@ endif()
 
 # Options
 # =============================================================================
-option(USE_AZURE_KINECT "Use azure kinect"           OFF)
+option(USE_REALSENSE "Use an Intel RealSense D435 series camera" OFF)
 # Libraries
 # =============================================================================
 if (WIN32)
@@ -84,8 +84,11 @@ set(GLFW_LIBRARIES "${GLFW_LIBRARY}")
 message(STATUS "Using GLFW include: ${GLFW_INCLUDE_DIR}")
 message(STATUS "Using GLFW library: ${GLFW_LIBRARY}")
 find_package(OpenCV 4.12.0 REQUIRED)
-if(USE_AZURE_KINECT)
-    find_package(K4A 1.3.0 REQUIRED)
+if(USE_REALSENSE)
+    if(WIN32)
+        list(APPEND CMAKE_PREFIX_PATH "C:/Program Files (x86)/Intel RealSense SDK 2.0")
+    endif()
+    find_package(realsense2 REQUIRED)
 endif()
 find_package(OpenMP)
 if(OPENMP_FOUND)
