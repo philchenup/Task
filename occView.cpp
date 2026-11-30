@@ -410,6 +410,16 @@ void OccView::init()
     myView->SetProj(1.0, -1.0, -1.0);
     myView->SetUp(0.0, 0.0, -1.0);
 
+    // 与滚轮向上滚动相同。onMouseWheel 里每格位移 16 像素，
+    // 放大系数是 sqrt(16^2+16^2)/100+1 ≈ 1.226。这里一次拉近若干格，场景更靠近界面。
+    // kInitialWheelUpSteps 越大越近，改成 1 就是只滚一格。
+    const Standard_Integer kInitialWheelUpSteps = 6;
+    const Standard_Real kOneWheelUp =
+        std::sqrt(16.0 * 16.0 + 16.0 * 16.0) / 100.0 + 1.0;
+    myView->SetScale(std::pow(kOneWheelUp, static_cast<Standard_Real>(kInitialWheelUpSteps)));
+    myView->SetViewMappingDefault();
+    myView->SetViewOrientationDefault();
+
     myView->Redraw();
 
     myContext->SetDisplayMode(AIS_Shaded, Standard_False);
