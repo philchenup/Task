@@ -21,8 +21,9 @@ endif()
 find_package(Eigen3 3.3.2 REQUIRED)
 find_package(OpenGL REQUIRED)
 
-# Do not call find_package(GLEW). CMake 3.28 FindGLEW.cmake fails inside that
-# call (missing GLEW_INCLUDE_DIRS / GLEW_LIBRARIES) and never reaches a later set().
+# FindGLEW.cmake checks GLEW_INCLUDE_DIRS and GLEW_LIBRARIES inside
+# find_package(), and overwrites those two variables from the search results.
+# Seed the inputs it actually reads so the REQUIRED check can succeed.
 set(GLEW_ROOT "E:/3rdParty/glew-2.3.0")
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     set(_GLEW_ARCH "Win32")
@@ -31,42 +32,39 @@ else()
 endif()
 set(_GLEW_LIB_DIR "${GLEW_ROOT}/lib/Release/${_GLEW_ARCH}")
 
-set(GLEW_INCLUDE_DIR "${GLEW_ROOT}/include")
-set(GLEW_INCLUDE_DIRS "${GLEW_INCLUDE_DIR}")
-if(GLEW_STATIC)
+foreach(_glew_var IN ITEMS
+        GLEW_INCLUDE_DIR
+        GLEW_LIBRARY
+        GLEW_SHARED_LIBRARY
+        GLEW_STATIC_LIBRARY
+        GLEW_SHARED_LIBRARY_RELEASE
+        GLEW_SHARED_LIBRARY_DEBUG
+        GLEW_STATIC_LIBRARY_RELEASE
+        GLEW_STATIC_LIBRARY_DEBUG)
+    unset(${_glew_var} CACHE)
+endforeach()
+
+set(GLEW_INCLUDE_DIR "${GLEW_ROOT}/include" CACHE PATH "GLEW include directory" FORCE)
+set(GLEW_SHARED_LIBRARY_RELEASE "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
+set(GLEW_SHARED_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32.lib" CACHE FILEPATH "GLEW shared library" FORCE)
+set(GLEW_STATIC_LIBRARY_RELEASE "${_GLEW_LIB_DIR}/glew32s.lib" CACHE FILEPATH "GLEW static library" FORCE)
+set(GLEW_STATIC_LIBRARY_DEBUG "${_GLEW_LIB_DIR}/glew32s.lib" CACHE FILEPATH "GLEW static library" FORCE)
+if(GLEW_STATIC AND NOT DEFINED GLEW_USE_STATIC_LIBS)
     set(GLEW_USE_STATIC_LIBS TRUE)
-    set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32s.lib")
-else()
-    set(GLEW_USE_STATIC_LIBS FALSE)
+endif()
+
+find_package(GLEW REQUIRED)
+
+set(GLEW_INCLUDE_DIRS "${GLEW_ROOT}/include")
+if(NOT GLEW_USE_STATIC_LIBS)
     set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32.lib")
-endif()
-set(GLEW_FOUND TRUE)
-
-if(NOT EXISTS "${GLEW_INCLUDE_DIRS}/GL/glew.h")
-    message(FATAL_ERROR "GLEW header not found: ${GLEW_INCLUDE_DIRS}/GL/glew.h")
-endif()
-if(NOT EXISTS "${GLEW_LIBRARIES}")
-    message(FATAL_ERROR "GLEW library not found: ${GLEW_LIBRARIES}")
+else()
+    set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32s.lib")
 endif()
 
-if(NOT TARGET GLEW::GLEW)
-    add_library(GLEW::GLEW UNKNOWN IMPORTED)
-    set_target_properties(GLEW::GLEW PROPERTIES
-        IMPORTED_LOCATION "${GLEW_LIBRARIES}"
-        INTERFACE_INCLUDE_DIRECTORIES "${GLEW_INCLUDE_DIRS}")
-    if(GLEW_USE_STATIC_LIBS)
-        set_property(TARGET GLEW::GLEW APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS GLEW_STATIC)
-    endif()
-    if(TARGET OpenGL::GL)
-        set_property(TARGET GLEW::GLEW APPEND PROPERTY INTERFACE_LINK_LIBRARIES OpenGL::GL)
-    endif()
-endif()
-
-message(STATUS "Using GLEW include: ${GLEW_INCLUDE_DIRS}")
-message(STATUS "Using GLEW library: ${GLEW_LIBRARIES}")
-
-# The official GLFW Windows binaries do not ship glfw3Config.cmake.
-# lib-static-ucrt matches the /MT runtime selected above.
+# Official GLFW Windows binaries do not ship glfw3Config.cmake, so
+# find_package(glfw3) cannot succeed from this prefix. lib-static-ucrt
+# matches the /MT runtime selected above.
 set(GLFW_ROOT "E:/3rdParty/glfw-3.5.1/glfw-3.5.1")
 set(GLFW_INCLUDE_DIR "${GLFW_ROOT}/include")
 set(GLFW_LIBRARY "${GLFW_ROOT}/lib-static-ucrt/glfw3.lib")
@@ -91,11 +89,10 @@ endif()
 set(glfw3_FOUND TRUE)
 set(GLFW_FOUND TRUE)
 set(GLFW_LIBRARIES "${GLFW_LIBRARY}")
-
 message(STATUS "Using GLFW include: ${GLFW_INCLUDE_DIR}")
 message(STATUS "Using GLFW library: ${GLFW_LIBRARY}")
 
-find_package(OpenCV 4.0.0 REQUIRED)
+find_package(OpenCV 4.12.0 REQUIRED)
 if(USE_AZURE_KINECT)
     find_package(K4A 1.3.0 REQUIRED)
 endif()
