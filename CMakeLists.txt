@@ -57,11 +57,12 @@ if(NOT GLEW_USE_STATIC_LIBS)
 else()
     set(GLEW_LIBRARIES "${_GLEW_LIB_DIR}/glew32s.lib")
 endif()
-# Official GLFW Windows binaries do not ship glfw3Config.cmake, so
-# find_package(glfw3) cannot succeed from this prefix.
+# Official GLFW Windows binaries do not ship glfw3Config.cmake.
+# lib/glfw3.lib is built with /MD and references __imp_fmaxf / __imp_strncpy.
+# This project links with /MT, so use the static UCRT build instead.
 set(GLFW_ROOT "E:/3rdParty/glfw-3.5.1/glfw-3.5.1")
 set(GLFW_INCLUDE_DIR "${GLFW_ROOT}/include")
-set(GLFW_LIBRARY "${GLFW_ROOT}/lib/glfw3.lib")
+set(GLFW_LIBRARY "${GLFW_ROOT}/lib-static-ucrt/glfw3.lib")
 if(NOT EXISTS "${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
     message(FATAL_ERROR "GLFW header not found: ${GLFW_INCLUDE_DIR}/GLFW/glfw3.h")
 endif()
