@@ -85,10 +85,55 @@ message(STATUS "Using GLFW include: ${GLFW_INCLUDE_DIR}")
 message(STATUS "Using GLFW library: ${GLFW_LIBRARY}")
 find_package(OpenCV 4.12.0 REQUIRED)
 if(USE_REALSENSE)
-    if(WIN32)
-        list(APPEND CMAKE_PREFIX_PATH "C:/Program Files (x86)/Intel RealSense SDK 2.0")
+    # The SDK is not always installed where find_package looks. Accept a CMake
+    # config when one exists, and otherwise import include/ + realsense2.lib.
+    set(_realsense_roots
+        "E:/3rdParty/realsense"
+        "E:/3rdParty/librealsense"
+        "E:/3rdParty/librealsense2"
+        "E:/3rdParty/Intel RealSense SDK 2.0"
+        "C:/Program Files (x86)/Intel RealSense SDK 2.0"
+        "C:/Program Files/Intel RealSense SDK 2.0")
+    set(_realsense_found FALSE)
+    foreach(_root IN LISTS _realsense_roots)
+        if(EXISTS "${_root}/lib/cmake/realsense2/realsense2Config.cmake")
+            set(realsense2_DIR "${_root}/lib/cmake/realsense2" CACHE PATH "realsense2 config directory" FORCE)
+            find_package(realsense2 REQUIRED CONFIG)
+            set(_realsense_found TRUE)
+            break()
+        elseif(EXISTS "${_root}/share/realsense2/realsense2Config.cmake")
+            set(realsense2_DIR "${_root}/share/realsense2" CACHE PATH "realsense2 config directory" FORCE)
+            find_package(realsense2 REQUIRED CONFIG)
+            set(_realsense_found TRUE)
+            break()
+        elseif(EXISTS "${_root}/include/librealsense2/rs.hpp")
+            set(_realsense_lib "")
+            foreach(_lib IN ITEMS
+                    "${_root}/lib/x64/realsense2.lib"
+                    "${_root}/lib/realsense2.lib"
+                    "${_root}/lib/x64/Release/realsense2.lib"
+                    "${_root}/lib/Release/realsense2.lib")
+                if(EXISTS "${_lib}")
+                    set(_realsense_lib "${_lib}")
+                    break()
+                endif()
+            endforeach()
+            if(_realsense_lib AND NOT TARGET realsense2::realsense2)
+                add_library(realsense2::realsense2 UNKNOWN IMPORTED)
+                set_target_properties(realsense2::realsense2 PROPERTIES
+                    IMPORTED_LOCATION "${_realsense_lib}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${_root}/include")
+                set(_realsense_found TRUE)
+                message(STATUS "Using RealSense include: ${_root}/include")
+                message(STATUS "Using RealSense library: ${_realsense_lib}")
+                break()
+            endif()
+        endif()
+    endforeach()
+    if(NOT _realsense_found)
+        message(FATAL_ERROR
+            "realsense2 was not found. Install the Intel RealSense SDK 2.0, or place it at E:/3rdParty/realsense with include/librealsense2/rs.hpp and lib/x64/realsense2.lib.")
     endif()
-    find_package(realsense2 REQUIRED)
 endif()
 find_package(OpenMP)
 if(OPENMP_FOUND)
