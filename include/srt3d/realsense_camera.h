@@ -13,21 +13,36 @@
 
 #include <string>
 
+// srt3d is a DLL. Mark the methods the examples call so the import library
+// contains them. srt3d_EXPORTS is defined only while compiling the DLL.
+#ifndef SRT3D_API
+#if defined(_WIN32) && defined(SRT3D_SHARED)
+#if defined(srt3d_EXPORTS)
+#define SRT3D_API __declspec(dllexport)
+#else
+#define SRT3D_API __declspec(dllimport)
+#endif
+#else
+#define SRT3D_API
+#endif
+#endif
+
 namespace srt3d {
 
 // Color camera for the Intel RealSense D435 series (D435, D435i, D435f).
 class RealSenseCamera : public Camera {
  public:
-  RealSenseCamera(const std::string &name, int width = 1280, int height = 720,
-                  int fps = 30, float image_scale = 1.0f);
-  ~RealSenseCamera();
-  bool SetUp() override;
+  SRT3D_API RealSenseCamera(const std::string &name, int width = 1280,
+                            int height = 720, int fps = 30,
+                            float image_scale = 1.0f);
+  SRT3D_API ~RealSenseCamera();
+  SRT3D_API bool SetUp() override;
 
-  void set_image_scale(float image_scale);
+  SRT3D_API void set_image_scale(float image_scale);
 
-  bool UpdateImage() override;
+  SRT3D_API bool UpdateImage() override;
 
-  float image_scale() const;
+  SRT3D_API float image_scale() const;
 
  private:
   bool StartRealSense();

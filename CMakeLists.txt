@@ -220,4 +220,34 @@ message(STATUS "Building srt3d as a shared library (DLL)")
 
 # Sub Directories
 add_subdirectory(src)
+
+# The camera implementation has to be part of srt3d. Attach it here as well,
+# in case src/CMakeLists.txt is still the upstream file and only lists the
+# Kinect source. A shared library also has to export these methods; hidden
+# visibility would leave them out of the import library.
+if(USE_REALSENSE)
+    get_target_property(_srt3d_sources srt3d SOURCES)
+    set(_has_realsense_src FALSE)
+    foreach(_src IN LISTS _srt3d_sources)
+        if(_src MATCHES "realsense_camera\\.cpp$")
+            set(_has_realsense_src TRUE)
+        endif()
+    endforeach()
+    if(NOT _has_realsense_src)
+        target_sources(srt3d PRIVATE "${CMAKE_SOURCE_DIR}/src/realsense_camera.cpp")
+        message(STATUS "Added src/realsense_camera.cpp to srt3d")
+    endif()
+    get_target_property(_srt3d_libs srt3d LINK_LIBRARIES)
+    if(NOT _srt3d_libs MATCHES "realsense2::realsense2")
+        target_link_libraries(srt3d PUBLIC realsense2::realsense2)
+    endif()
+endif()
+get_target_property(_srt3d_type srt3d TYPE)
+if(_srt3d_type STREQUAL "SHARED_LIBRARY")
+    set_target_properties(srt3d PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        CXX_VISIBILITY_PRESET default)
+    target_compile_definitions(srt3d PUBLIC SRT3D_SHARED)
+endif()
+
 add_subdirectory(examples)
