@@ -7,6 +7,11 @@ project(SRT3D)
 if(POLICY CMP0074)
     cmake_policy(SET CMP0074 NEW)
 endif()
+# target_link_libraries() on srt3d from this directory; the target is created
+# in src/ (CMP0079, CMake 3.13+).
+if(POLICY CMP0079)
+    cmake_policy(SET CMP0079 NEW)
+endif()
 
 # Options
 # =============================================================================
