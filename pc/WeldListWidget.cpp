@@ -65,7 +65,9 @@ namespace {
     const char* kNotifierObjectName = "weldListNotifier";
     const char* kFilterObjectName = "weldTableEventFilter";
     const char* kIncludeCheckObjectName = "weldIncludeCheck";
+    const char* kSelectAllObjectName = "weldListSelectAll";
     const char* kClearingProperty = "_clearing";
+    const char* kSyncingIncludeProperty = "_syncingInclude";
     const char* kExtensionHostProperty = "_extensionHost";
 
     QString vecText(const Eigen::Vector3d& v)
@@ -204,6 +206,57 @@ namespace {
             return nullptr;
         }
         return host->findChild<QCheckBox*>(QLatin1String(kIncludeCheckObjectName));
+    }
+
+    QCheckBox* selectAllBox(const QTableWidget* table)
+    {
+        QWidget* host = table ? table->parentWidget() : nullptr;
+        if (!host) {
+            return nullptr;
+        }
+        return host->findChild<QCheckBox*>(
+            QLatin1String(kSelectAllObjectName), Qt::FindDirectChildrenOnly);
+    }
+
+    void syncSelectAll(QTableWidget* table)
+    {
+        QCheckBox* master = selectAllBox(table);
+        if (!master) {
+            return;
+        }
+        QSignalBlocker blocker(master);
+        if (!table || table->rowCount() <= 0) {
+            master->setEnabled(false);
+            master->setCheckState(Qt::Unchecked);
+            return;
+        }
+        int checked = 0;
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (weldRowIncluded(table, row)) {
+                ++checked;
+            }
+        }
+        master->setEnabled(true);
+        if (checked <= 0) {
+            master->setCheckState(Qt::Unchecked);
+        } else if (checked == table->rowCount()) {
+            master->setCheckState(Qt::Checked);
+        } else {
+            master->setCheckState(Qt::PartiallyChecked);
+        }
+    }
+
+    bool allRowsIncluded(const QTableWidget* table)
+    {
+        if (!table || table->rowCount() <= 0) {
+            return false;
+        }
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (!weldRowIncluded(table, row)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     QComboBox* comboAt(const QTableWidget* table, int row, int col)
@@ -922,6 +975,12 @@ namespace {
             if (QCheckBox* includeBox = includeBoxAt(table, row)) {
                 includeBox->setFont(table->font());
                 watchEditor(table, includeBox);
+                QObject::connect(includeBox, &QCheckBox::toggled, table, [table](bool) {
+                    if (!table->property(kClearingProperty).toBool()
+                        && !table->property(kSyncingIncludeProperty).toBool()) {
+                        syncSelectAll(table);
+                    }
+                });
             }
         }
         const QWidgetList hosts = { weaveTypeHost, ampHost, chordHost,
@@ -961,6 +1020,7 @@ namespace {
 
         updateDynamicColumns(table);
         refreshRowIndices(table);
+        syncSelectAll(table);
     }
 
     QTableWidget* createWeldTable(QGroupBox* groupBox)
@@ -1024,9 +1084,33 @@ namespace {
 
         new WeldListSignals(table);
 
+        auto* selectAll = new QCheckBox(QStringLiteral("全选"), groupBox);
+        selectAll->setObjectName(QLatin1String(kSelectAllObjectName));
+        selectAll->setFont(table->font());
+        selectAll->setTristate(true);
+        selectAll->setEnabled(false);
+        selectAll->setToolTip(QStringLiteral("勾选后选中全部焊缝，取消则全部取消选中"));
+        QObject::connect(selectAll, &QCheckBox::clicked, table, [table](bool) {
+            if (table->property(kClearingProperty).toBool()) {
+                return;
+            }
+            const bool checkAll = !allRowsIncluded(table);
+            table->setProperty(kSyncingIncludeProperty, true);
+            for (int row = 0; row < table->rowCount(); ++row) {
+                if (QCheckBox* box = includeBoxAt(table, row)) {
+                    QSignalBlocker blocker(box);
+                    box->setChecked(checkAll);
+                }
+            }
+            table->setProperty(kSyncingIncludeProperty, false);
+            syncSelectAll(table);
+        });
+
         if (auto* boxLayout = qobject_cast<QBoxLayout*>(layout)) {
+            boxLayout->addWidget(selectAll);
             boxLayout->addWidget(table, 1);
         } else {
+            layout->addWidget(selectAll);
             layout->addWidget(table);
         }
         return table;
@@ -1085,6 +1169,7 @@ void clearWeldList(QTableWidget* table)
 
     updateDynamicColumns(table);
     table->setProperty(kClearingProperty, false);
+    syncSelectAll(table);
     notifySelection(table);
 }
 
