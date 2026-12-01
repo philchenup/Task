@@ -125,6 +125,7 @@ if(USE_REALSENSE)
                 set_target_properties(realsense2::realsense2 PROPERTIES
                     IMPORTED_LOCATION "${_realsense_lib}"
                     INTERFACE_INCLUDE_DIRECTORIES "${_root}/include")
+                set(realsense2_LIBRARY "${_realsense_lib}")
                 set(_realsense_found TRUE)
                 message(STATUS "Using RealSense include: ${_root}/include")
                 message(STATUS "Using RealSense library: ${_realsense_lib}")
@@ -222,8 +223,29 @@ endif ()
 include_directories("include")
 include_directories("third_party")
 
+# src/CMakeLists.txt uses add_library(icg STATIC ...), which writes only
+# icg.lib. Build that library as a DLL and export its symbols.
+set(BUILD_SHARED_LIBS ON)
+set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+function(add_library name)
+    if("${ARGV1}" STREQUAL "STATIC")
+        list(REMOVE_AT ARGN 0)
+        _add_library(${name} SHARED ${ARGN})
+    else()
+        _add_library(${name} ${ARGN})
+    endif()
+endfunction()
+
+message(STATUS "Building icg as a shared library (DLL)")
+
 # Sub Directories
 add_subdirectory(src)
+if(TARGET icg)
+    set_target_properties(icg PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        CXX_VISIBILITY_PRESET default)
+endif()
 add_subdirectory(examples)
 # doc/CMakeLists.txt calls find_package(Doxygen REQUIRED dot). That stops
 # configuration when Doxygen or Graphviz dot is not installed. Documentation
