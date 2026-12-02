@@ -102,7 +102,7 @@ Q_DECLARE_METATYPE(std::vector<WeldRowData>)
  *
  * 这里的选中是表格行高亮，与第二列“选中”勾选无关。
  * weld.valid 为 true：该行全部类型和数值已填入结构体。
- * weld.valid 为 false：没有高亮行（点击表格空白处取消高亮，或列表被清空）。
+ * weld.valid 为 false：没有高亮行（点击表头取消高亮，或列表被清空）。
  */
 using WeldSelectionCallback = std::function<void(const WeldRowData& weld)>;
 
@@ -110,7 +110,7 @@ using WeldSelectionCallback = std::function<void(const WeldRowData& weld)>;
  * @brief 焊缝表的高亮信号。
  *
  * weldSelected：高亮某行时发出，参数为该行全部类型和数值。
- * blankClicked：单击表格空白处取消高亮时发出。
+ * blankClicked：单击表头取消高亮时发出。
  * runCheck / runAll：表内没有按钮。需要时由外部调用
  * emitRunCheck()、emitRunAll()，对应信号才会发出。
  *
@@ -143,6 +143,7 @@ private:
     WeldSelectionCallback callback_;
     bool notifying_ = false;
     bool hasLast_ = false;
+    bool headerBound_ = false;
     WeldRowData last_;
 };
 
@@ -170,7 +171,7 @@ private:
  *
  * 单击一行（含单元格里的编辑控件）会高亮该行，并发出
  * WeldListSignals::weldSelected(weld)，weld 为该行全部类型和数值。
- * 单击表格空白处取消高亮，并发出 WeldListSignals::blankClicked()。
+ * 单击表头取消高亮，并发出 WeldListSignals::blankClicked()。
  *
  * 追加行时用 vertical 标记是否立焊：
  * @code
@@ -241,7 +242,7 @@ std::vector<int> includedWeldRows(const QTableWidget* table);
 void setWeldSelectionCallback(QTableWidget* table, WeldSelectionCallback callback);
 
 /**
- * @brief 取表格上的信号对象，用于 connect 起点/终点和空白点击。
+ * @brief 取表格上的信号对象，用于 connect 行高亮和表头点击。
  * table 不是焊缝表时返回 nullptr。
  */
 WeldListSignals* weldListSignals(QTableWidget* table);

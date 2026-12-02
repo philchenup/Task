@@ -474,13 +474,6 @@ namespace {
 
             const QModelIndex index = table->indexAt(viewportPos);
             if (!index.isValid()) {
-                if (watched == table->viewport()) {
-                    table->setFocus(Qt::MouseFocusReason);
-                    if (WeldListSignals* notifier = weldListSignals(table)) {
-                        notifier->notifyBlankClick();
-                    }
-                    return true;
-                }
                 return false;
             }
 
@@ -1333,6 +1326,7 @@ WeldListSignals::WeldListSignals(QTableWidget* table)
         return;
     }
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this]() { notify(); });
+    notifyBlankClick();
 }
 
 void WeldListSignals::setCallback(WeldSelectionCallback next)
@@ -1408,10 +1402,20 @@ void WeldListSignals::notify()
 
 void WeldListSignals::notifyBlankClick()
 {
-    if (table_) {
-        if (QItemSelectionModel* selection = table_->selectionModel()) {
-            selection->clear();
+    if (!table_) {
+        emit blankClicked();
+        return;
+    }
+    if (QHeaderView* header = table_->horizontalHeader()) {
+        header->setSectionsClickable(true);
+        if (!headerBound_) {
+            headerBound_ = true;
+            connect(header, &QHeaderView::sectionPressed, this, [this](int) { notifyBlankClick(); });
         }
+    }
+    table_->setFocus(Qt::MouseFocusReason);
+    if (QItemSelectionModel* selection = table_->selectionModel()) {
+        selection->clear();
     }
     emit blankClicked();
 }
