@@ -1407,11 +1407,10 @@ void WeldListSignals::notifyBlankClick()
         return;
     }
     if (QHeaderView* header = table_->horizontalHeader()) {
-        if (!header->property("_weldHeaderClear").toBool()) {
-            header->setProperty("_weldHeaderClear", true);
-            header->setSectionsClickable(true);
+        header->setSectionsClickable(true);
+        if (!headerBound_) {
+            headerBound_ = true;
             connect(header, &QHeaderView::sectionPressed, this, [this](int) { notifyBlankClick(); });
-            return;
         }
     }
     table_->setFocus(Qt::MouseFocusReason);

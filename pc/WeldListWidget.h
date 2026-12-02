@@ -143,6 +143,7 @@ private:
     WeldSelectionCallback callback_;
     bool notifying_ = false;
     bool hasLast_ = false;
+    bool headerBound_ = false;
     WeldRowData last_;
 };
 
