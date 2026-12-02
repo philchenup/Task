@@ -1326,10 +1326,7 @@ WeldListSignals::WeldListSignals(QTableWidget* table)
         return;
     }
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this]() { notify(); });
-    if (QHeaderView* header = table_->horizontalHeader()) {
-        header->setSectionsClickable(true);
-        connect(header, &QHeaderView::sectionPressed, this, [this](int) { notifyBlankClick(); });
-    }
+    notifyBlankClick();
 }
 
 void WeldListSignals::setCallback(WeldSelectionCallback next)
@@ -1405,11 +1402,21 @@ void WeldListSignals::notify()
 
 void WeldListSignals::notifyBlankClick()
 {
-    if (table_) {
-        table_->setFocus(Qt::MouseFocusReason);
-        if (QItemSelectionModel* selection = table_->selectionModel()) {
-            selection->clear();
+    if (!table_) {
+        emit blankClicked();
+        return;
+    }
+    if (QHeaderView* header = table_->horizontalHeader()) {
+        if (!header->property("_weldHeaderClear").toBool()) {
+            header->setProperty("_weldHeaderClear", true);
+            header->setSectionsClickable(true);
+            connect(header, &QHeaderView::sectionPressed, this, [this](int) { notifyBlankClick(); });
+            return;
         }
+    }
+    table_->setFocus(Qt::MouseFocusReason);
+    if (QItemSelectionModel* selection = table_->selectionModel()) {
+        selection->clear();
     }
     emit blankClicked();
 }
