@@ -462,6 +462,15 @@ namespace {
                 return false;
             }
 
+            QHeaderView* header = table->horizontalHeader();
+            if (header && (watched == header || watched == header->viewport())) {
+                table->setFocus(Qt::MouseFocusReason);
+                if (WeldListSignals* notifier = weldListSignals(table)) {
+                    notifier->notifyBlankClick();
+                }
+                return false;
+            }
+
             const QPoint localPos = mousePosition(mouse);
             QPoint viewportPos = localPos;
             if (watched != table->viewport()) {
@@ -474,13 +483,6 @@ namespace {
 
             const QModelIndex index = table->indexAt(viewportPos);
             if (!index.isValid()) {
-                if (watched == table->viewport()) {
-                    table->setFocus(Qt::MouseFocusReason);
-                    if (WeldListSignals* notifier = weldListSignals(table)) {
-                        notifier->notifyBlankClick();
-                    }
-                    return true;
-                }
                 return false;
             }
 
@@ -1081,6 +1083,8 @@ namespace {
         filter->setObjectName(QLatin1String(kFilterObjectName));
         table->installEventFilter(filter);
         table->viewport()->installEventFilter(filter);
+        table->horizontalHeader()->installEventFilter(filter);
+        table->horizontalHeader()->viewport()->installEventFilter(filter);
 
         new WeldListSignals(table);
 
