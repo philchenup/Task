@@ -333,6 +333,9 @@ MakeTool::~MakeTool()
         delete m_timer_2;
     }
 
+    // viewer 和 cadqvtkWidget 共用同一个 render window，先释放 viewer。
+    m_viewer.reset();
+
     if (ui != nullptr) {
         delete ui;
     }
@@ -343,20 +346,26 @@ MakeTool::~MakeTool()
 
 void MakeTool::initVtkWindow() {
 
-    /*vtkNew<vtkRenderer> renderer;
-    vtkNew<vtkGenericOpenGLRenderWindow> renderWindow;
-    renderWindow->AddRenderer(renderer);
-    ui->cadqvtkWidget->setRenderWindow(renderWindow);
-    m_viewer.reset(new pcl::visualization::PCLVisualizer(renderer, renderWindow, "viewer", false));
-    m_viewer->setupInteractor(ui->cadqvtkWidget->interactor(), ui->cadqvtkWidget->renderWindow());
-    m_viewer->setBackgroundColor(0.8, 0.8, 0.8);
-    m_viewer->resetCamera();
-    ui->cadqvtkWidget->update();*/
-
     ui->cadqvtkWidget->setEnabled(true);
     ui->cadqvtkWidget->setFocusPolicy(Qt::StrongFocus);
-    ui->cadqvtkWidget->renderWindow()->AddRenderer(renderer_cad_grasp);
     ui->cadqvtkWidget->installEventFilter(new VtkWidgetGlStateFilter(ui->cadqvtkWidget));
+
+    // 用控件自己的 render window，和抓取点共用 renderer_cad_grasp。
+    // 不调用 setRenderWindow / setupInteractor：控件还在隐藏页时，这两处会 Initialize 并立刻 Render。
+    vtkRenderWindow* cadWindow = ui->cadqvtkWidget->renderWindow();
+    const int cadWidth = cadWindow->GetSize()[0];
+    const int cadHeight = cadWindow->GetSize()[1];
+    const int cadPosX = cadWindow->GetPosition()[0];
+    const int cadPosY = cadWindow->GetPosition()[1];
+
+    vtkSmartPointer<vtkRenderer> cadRenderer = renderer_cad_grasp.GetPointer();
+    vtkSmartPointer<vtkRenderWindow> cadRenderWindow = cadWindow;
+    m_viewer.reset(new pcl::visualization::PCLVisualizer(cadRenderer, cadRenderWindow, "cad_viewer", false));
+    cadWindow->SetSize(cadWidth, cadHeight);
+    cadWindow->SetPosition(cadPosX, cadPosY);
+    m_viewer->setBackgroundColor(0.8, 0.8, 0.8);
+    m_viewer->setShowFPS(false);
+
     vtkNew<mySWInteractorStyle> style_cad;
     ui->cadqvtkWidget->interactor()->SetInteractorStyle(style_cad);
 
