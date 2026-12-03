@@ -268,5 +268,46 @@ class FrontWeldTest(unittest.TestCase):
             )
 
 
+class ShownFrameTest(unittest.TestCase):
+    def test_open3d_frames_follow_the_tcp_pose(self) -> None:
+        try:
+            import show_weld_frames as viz
+        except ImportError:
+            self.skipTest("open3d is not installed")
+        start = viz.DEFAULT_START
+        end = viz.DEFAULT_END
+        size = 100.0
+        geometries = viz.build_geometries(
+            start,
+            end,
+            tcp_size=size,
+            origin_size=size,
+            include_origin=True,
+            with_grid=False,
+        )
+        frames = [
+            geometry
+            for geometry in geometries
+            if hasattr(geometry, "vertices") and len(np.asarray(geometry.vertices)) > 1000
+        ]
+        self.assertEqual(len(frames), 3)
+        self._assert_frame(frames, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0), size)
+        self._assert_frame(frames, start, size)
+        self._assert_frame(frames, end, size)
+
+    def _assert_frame(self, frames, xyzabc, size: float) -> None:
+        pose = fw.kuka_pose_to_matrix(*xyzabc)
+        origin = pose[:3, 3]
+        distances = []
+        for frame in frames:
+            verts = np.asarray(frame.vertices)
+            distances.append(np.min(np.linalg.norm(verts - origin, axis=1)))
+        frame = frames[int(np.argmin(distances))]
+        verts = np.asarray(frame.vertices)
+        self.assertLess(np.min(np.linalg.norm(verts - origin, axis=1)), 1e-6)
+        tip = origin + size * pose[:3, 0]
+        self.assertLess(np.min(np.linalg.norm(verts - tip, axis=1)), 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()
