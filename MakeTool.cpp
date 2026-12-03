@@ -1617,7 +1617,7 @@ void MakeTool::showPcd(const ct::Cloud::Ptr& cloud_in, const pcl::PolygonMesh me
             id);
     }
 
-    ui->cadqvtkWidget->renderWindow()->Render();
+    // 点云已经加进 renderer。按钮槽里直接 Render 会在无效 FBO 上崩溃，交给 Qt 绘制。
     ui->cadqvtkWidget->update();
 }
 
