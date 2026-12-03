@@ -19,6 +19,22 @@ def _translation(x: float, y: float, z: float) -> np.ndarray:
     return pose
 
 
+def _rx_ry_rz(x, y, z, a, b, c) -> np.ndarray:
+    """错误的 ABC 解码：R = Rx(A) Ry(B) Rz(C)。KUKA 不是这个顺序。"""
+    ra, rb, rc = np.radians((a, b, c))
+    ca, sa = np.cos(ra), np.sin(ra)
+    cb, sb = np.cos(rb), np.sin(rb)
+    cc, sc = np.cos(rc), np.sin(rc)
+    pose = np.eye(4)
+    pose[:3, :3] = (
+        (cb * cc, -cb * sc, sb),
+        (ca * sc + sa * sb * cc, ca * cc - sa * sb * sc, -sa * cb),
+        (sa * sc - ca * sb * cc, sa * cc + ca * sb * sc, ca * cb),
+    )
+    pose[:3, 3] = (x, y, z)
+    return pose
+
+
 def _assert_right_handed(test: unittest.TestCase, pose: np.ndarray) -> None:
     rotation = pose[:3, :3]
     np.testing.assert_allclose(rotation.T @ rotation, np.eye(3), atol=1e-8)
@@ -248,6 +264,21 @@ class FrontWeldTest(unittest.TestCase):
         )
         np.testing.assert_allclose(result.x_axis, (1.0, 0.0, 0.0), atol=1e-9)
         np.testing.assert_allclose(result.T_start[:3, :3], np.eye(3), atol=1e-9)
+
+    def test_measured_scans_keep_x_on_the_seam(self) -> None:
+        import find_seam
+
+        result = find_seam.compute_measured_seam()
+        travel = result.end_point - result.start_point
+        travel = travel / np.linalg.norm(travel)
+        np.testing.assert_allclose(result.T_start[:3, 0], travel, atol=1e-8)
+        np.testing.assert_allclose(result.T_end[:3, 0], travel, atol=1e-8)
+        rebuilt = fw.kuka_pose_to_matrix(*result.start_kuka)
+        np.testing.assert_allclose(rebuilt[:3, 0], travel, atol=1e-8)
+        # R = Rx(A) Ry(B) Rz(C) 会把同一组 ABC 的焊缝方向放到 -Z 上。
+        swapped = _rx_ry_rz(*result.start_kuka)
+        self.assertGreater(float(np.dot(swapped[:3, 2], -travel)), 0.999)
+        self.assertLess(abs(float(np.dot(swapped[:3, 0], travel))), 0.05)
 
     def test_rejects_degenerate_inputs(self) -> None:
         identity = np.eye(4)
