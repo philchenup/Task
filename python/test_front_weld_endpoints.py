@@ -269,6 +269,15 @@ class FrontWeldTest(unittest.TestCase):
         import find_seam
 
         result = find_seam.compute_measured_seam()
+        poses = [fw.kuka_pose_to_matrix(*abc) for abc in find_seam.TCP_ABC]
+        from_matrices = fw.compute_front_weld_endpoints(
+            *find_seam.LASER_POINTS,
+            *poses,
+            find_seam.TCAM,
+            fw.kuka_pose_to_matrix(*find_seam.TFLANGE_ABC),
+        )
+        np.testing.assert_allclose(result.T_start, from_matrices.T_start, atol=1e-8)
+        np.testing.assert_allclose(result.T_end, from_matrices.T_end, atol=1e-8)
         travel = result.end_point - result.start_point
         travel = travel / np.linalg.norm(travel)
         np.testing.assert_allclose(result.T_start[:3, 0], travel, atol=1e-8)

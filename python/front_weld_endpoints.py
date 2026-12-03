@@ -8,7 +8,8 @@
 
 线扫点在传感器坐标系里是 (0, y, z)。Tcam 是线扫相对于法兰的位姿，
 Tflange 是 TCP 相对于法兰的位姿，T1..T4 是 TCP 在同一基座标下的位姿。
-点变到基座标：
+这三组位姿直接传 KUKA XYZABC，或传 4x4 矩阵。函数内部按
+R = Rz(A) Ry(B) Rx(C) 转成矩阵。点变到基座标：
 
     P = T_tcp @ inv(Tflange) @ Tcam @ [0, y, z, 1]^T
 
@@ -158,21 +159,29 @@ def compute_front_weld_endpoints(
     p2,
     p3,
     p4,
-    T1: np.ndarray,
-    T2: np.ndarray,
-    T3: np.ndarray,
-    T4: np.ndarray,
-    Tcam: np.ndarray,
-    Tflange: np.ndarray,
+    T1,
+    T2,
+    T3,
+    T4,
+    Tcam,
+    Tflange,
     z_hint: np.ndarray | None = None,
 ) -> FrontWeldEndpoints:
     """求正面绿色平角焊缝的起点和终点。
 
     p1..p4 为线扫坐标，长度为 2 时按 (y, z) 处理并补 x = 0，
     长度为 3 时按传感器坐标系下的 (x, y, z)。
+    T1..T4、Tcam、Tflange 传 KUKA (X, Y, Z, A, B, C)，或传 4x4 矩阵。
+    XYZABC 在函数内按 R = Rz(A) Ry(B) Rx(C) 转成矩阵。
     不传 z_hint 时，用 T2、T3 的 TCP Z 轴平均值保留焊枪倾角。
     焊接方向相反时，对调 (p1, T1) 与 (p4, T4)。
     """
+    T1 = _as_pose(T1, "T1")
+    T2 = _as_pose(T2, "T2")
+    T3 = _as_pose(T3, "T3")
+    T4 = _as_pose(T4, "T4")
+    Tcam = _as_pose(Tcam, "Tcam")
+    Tflange = _as_pose(Tflange, "Tflange")
     base_points = {
         "P1": transform_laser_point(p1, T1, Tflange, Tcam),
         "P2": transform_laser_point(p2, T2, Tflange, Tcam),
@@ -230,6 +239,17 @@ def _as_laser_point(point) -> np.ndarray:
     return laser
 
 
+def _as_pose(pose, name: str) -> np.ndarray:
+    """4x4 原样使用。KUKA XYZABC 六个值按 Rz(A) Ry(B) Rx(C) 转成矩阵。"""
+    values = np.asarray(pose, dtype=float)
+    if values.shape == (4, 4):
+        return _as_rigid(values, name)
+    flat = values.reshape(-1)
+    if flat.size == 6:
+        return kuka_pose_to_matrix(*flat)
+    raise ValueError(f"{name} 需要 4x4 矩阵或 KUKA XYZABC，当前形状 {values.shape}")
+
+
 def _as_rigid(pose: np.ndarray, name: str) -> np.ndarray:
     matrix = np.asarray(pose, dtype=float)
     if matrix.shape != (4, 4):
@@ -274,25 +294,23 @@ def _tcp_z(pose: np.ndarray, name: str) -> np.ndarray:
 
 def _demo() -> None:
     # 法兰到 TCP 沿 Z 100 mm，线扫原点在法兰 (10, 20, 30) mm。
-    Tflange = kuka_pose_to_matrix(0, 0, 100, 0, 0, 0)
-    Tcam = kuka_pose_to_matrix(10, 20, 30, 0, 0, 0)
     # 基座标下正面焊缝在 X 轴上，从 (0, 0, 0) 到 (50, 0, 0)。
     # TCP 平移已扣掉标定，使线扫点 (0, 0, 0) 落到下面的基座标点。
-    world = {
-        "P1": np.array([0.0, -30.0, 0.0]),
-        "P2": np.array([10.0, 0.0, 0.0]),
-        "P3": np.array([40.0, 0.0, 0.0]),
-        "P4": np.array([50.0, 20.0, 0.0]),
-    }
-    poses = []
-    for point in world.values():
-        poses.append(
-            kuka_pose_to_matrix(
-                point[0] - 10.0, point[1] - 20.0, point[2] + 70.0, 0, 0, 0
-            )
-        )
+    world = (
+        np.array([0.0, -30.0, 0.0]),
+        np.array([10.0, 0.0, 0.0]),
+        np.array([40.0, 0.0, 0.0]),
+        np.array([50.0, 20.0, 0.0]),
+    )
+    poses = [
+        (point[0] - 10.0, point[1] - 20.0, point[2] + 70.0, 0.0, 0.0, 0.0)
+        for point in world
+    ]
     result = compute_front_weld_endpoints(
-        (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), *poses, Tcam, Tflange
+        (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0),
+        *poses,
+        (10, 20, 30, 0, 0, 0),
+        (0, 0, 100, 0, 0, 0),
     )
     print(result)
     print("start", result.start_kuka)

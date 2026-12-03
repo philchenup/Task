@@ -51,9 +51,7 @@ LASER_POINTS = (
 
 
 def compute_measured_seam():
-    flange = kuka_pose_to_matrix(*TFLANGE_ABC)
-    poses = [kuka_pose_to_matrix(*abc) for abc in TCP_ABC]
-    return compute_front_weld_endpoints(*LASER_POINTS, *poses, TCAM, flange)
+    return compute_front_weld_endpoints(*LASER_POINTS, *TCP_ABC, TCAM, TFLANGE_ABC)
 
 
 def show_measured_seam(result=None) -> None:
