@@ -1028,7 +1028,7 @@ void MakeTool::autoCadAddGraspPoint(const SphereData& data) {
     onCadListItemClicked(item);
 
     renderer_cad_grasp->ResetCamera();
-    ui->cadqvtkWidget->renderWindow()->Render();
+    ui->cadqvtkWidget->update();
 }
 
 void MakeTool::on_newGraspBtn_clicked() {
@@ -1215,7 +1215,7 @@ void MakeTool::onCadListItemClicked(QListWidgetItem* item) {
         SphereData data = dataVar.value<SphereData>();
         updateCadSpinboxes(data);
     }
-    ui->cadqvtkWidget->renderWindow()->Render();
+    ui->cadqvtkWidget->update();
 }
 
 void MakeTool::updateSpinboxes(const SphereData& data) {
@@ -1704,9 +1704,9 @@ void MakeTool::on_handExecBtn_clicked() {
     holes.clear();
     m_mesh = pcl::PolygonMesh();
 
-    if (ui->cadqvtkWidget->renderWindow()) {
-        ui->cadqvtkWidget->renderWindow()->Render();
-    }
+    // 不要在按钮槽里直接 Render。控件可能还在隐藏页，上下文也不是当前上下文，
+    // 这里 Render 会绑到无效 FBO 上崩溃。update 只登记一次重绘，由 Qt 在可绘制时执行。
+    ui->cadqvtkWidget->update();
 
     ct::TicToc ticToc;
     ticToc.tic();
