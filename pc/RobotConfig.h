@@ -6,33 +6,32 @@
  * 记录时发出 sigRequestPoint，由主线程读取机器人当前位置后调用 slotApplyPoint。
  * 开始和结束途径点可以要关节或位姿；焊接起点、中间点、终点只要位姿。
  *
- * createDialog 返回 void。打开后再用 findChild 拿到对话框。
- * 构造函数会把 objectName 设为 RobotConfig。
+ * createDialog 返回 void。打开后用 ct::getDialog 取对话框，再按下面的结构连接。
  * profinetComm->latestRobotData() 换成主窗口里当前的 RobotGetData。
- * 同一个对话框只连接一次，避免菜单反复点击后重复记点。
+ * pointBound 保证同一个对话框只连接一次。
  *
- * connect(ui->actionRobotConfig, &QAction::triggered, this, [=] {
+ * connect(ui->actionRobotConfig, &QAction::triggered, [=] {
  *     this->createDialog<RobotConfig>("RobotConfig", true);
- *     auto* dialog = this->findChild<RobotConfig*>("RobotConfig");
- *     if (!dialog)
- *         dialog = this->findChild<RobotConfig*>();
- *     if (!dialog || dialog->property("pointBound").toBool())
- *         return;
- *     dialog->setProperty("pointBound", true);
- *     connect(dialog, &RobotConfig::sigRequestPoint, this,
- *         [=](int token, utils::PointFrame frame) {
+ *     if (RobotConfig* dlg = ct::getDialog<RobotConfig>("RobotConfig"))
+ *     {
+ *         if (dlg->property("pointBound").toBool())
+ *             return;
+ *         dlg->setProperty("pointBound", true);
+ *         connect(dlg, &RobotConfig::sigRequestPoint, this, [=](int token, utils::PointFrame frame) {
  *             const RobotGetData robot = profinetComm->latestRobotData();
  *             utils::RobotPoint point;
  *             point.frame = frame;
  *             point.valid = true;
  *             point.ext = {robot.E1, robot.E2, robot.E3};
- *             if (frame == utils::PointFrame::Joint)
- *                 point.value = {robot.SJ1, robot.SJ2, robot.SJ3,
- *                     robot.SJ4, robot.SJ5, robot.SJ6};
- *             else
+ *             if (frame == utils::PointFrame::Joint) {
+ *                 point.value = {robot.SJ1, robot.SJ2, robot.SJ3, robot.SJ4, robot.SJ5, robot.SJ6};
+ *             }
+ *             else {
  *                 point.value = {robot.X, robot.Y, robot.Z, robot.A, robot.B, robot.C};
- *             dialog->slotApplyPoint(token, point);
- *         });
+ *             }
+ *             dlg->slotApplyPoint(token, point);
+ *         }, Qt::QueuedConnection);
+ *     }
  * });
  */
 #ifndef ROBOTCONFIG_H
