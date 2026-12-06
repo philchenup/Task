@@ -191,6 +191,7 @@ QWidget* RobotConfig::makeWaypointPage(QComboBox*& frameBox, QTableWidget*& tabl
     frameBox = new QComboBox(page);
     frameBox->addItem(tr("位姿"));
     frameBox->addItem(tr("关节"));
+    frameBox->setMinimumWidth(100);
     frameBox->setToolTip(tr("向主线程请求当前点时，选择返回关节或位姿"));
 
     auto* record = new QPushButton(tr("记录当前点"), page);
