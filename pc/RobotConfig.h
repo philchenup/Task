@@ -6,12 +6,16 @@
  * 记录时发出 sigRequestPoint，由主线程读取机器人当前位置后调用 slotApplyPoint。
  * 开始和结束途径点可以要关节或位姿；焊接起点、中间点、终点只要位姿。
  *
- * 主窗口打开对话框时用 lambda 接上。createDialog 返回对话框指针。
+ * createDialog 返回 void。打开后再用 findChild 拿到对话框。
+ * 构造函数会把 objectName 设为 RobotConfig。
  * profinetComm->latestRobotData() 换成主窗口里当前的 RobotGetData。
  * 同一个对话框只连接一次，避免菜单反复点击后重复记点。
  *
  * connect(ui->actionRobotConfig, &QAction::triggered, this, [=] {
- *     auto* dialog = this->createDialog<RobotConfig>("RobotConfig", true);
+ *     this->createDialog<RobotConfig>("RobotConfig", true);
+ *     auto* dialog = this->findChild<RobotConfig*>("RobotConfig");
+ *     if (!dialog)
+ *         dialog = this->findChild<RobotConfig*>();
  *     if (!dialog || dialog->property("pointBound").toBool())
  *         return;
  *     dialog->setProperty("pointBound", true);

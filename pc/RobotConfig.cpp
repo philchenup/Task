@@ -101,6 +101,7 @@ RobotConfig::RobotConfig(QWidget* parent)
 {
     qRegisterMetaType<utils::RobotPoint>("utils::RobotPoint");
     qRegisterMetaType<utils::PointFrame>("utils::PointFrame");
+    setObjectName(QStringLiteral("RobotConfig"));
     buildUi();
     reloadSeams(-1);
 }
