@@ -6,16 +6,30 @@
  * 记录时发出 sigRequestPoint，由主线程读取机器人当前位置后调用 slotApplyPoint。
  * 开始和结束途径点可以要关节或位姿；焊接起点、中间点、终点只要位姿。
  *
- * 主线程在界面线程上可以这样接：
- * connect(dialog, &RobotConfig::sigRequestPoint, window,
- *     [window, dialog](int token, utils::PointFrame frame) {
- *         utils::RobotPoint point;
- *         point.frame = frame;
- *         point.valid = true;
- *         // 按 frame 把当前反馈写入 value[6] 和 ext[3]
- *         dialog->slotApplyPoint(token, point);
- *     });
- * 主线程若不是界面线程，用 QueuedConnection 调用 slotApplyPoint。
+ * 主窗口打开对话框时用 lambda 接上。createDialog 返回对话框指针。
+ * profinetComm->latestRobotData() 换成主窗口里当前的 RobotGetData。
+ * 同一个对话框只连接一次，避免菜单反复点击后重复记点。
+ *
+ * connect(ui->actionRobotConfig, &QAction::triggered, this, [=] {
+ *     auto* dialog = this->createDialog<RobotConfig>("RobotConfig", true);
+ *     if (!dialog || dialog->property("pointBound").toBool())
+ *         return;
+ *     dialog->setProperty("pointBound", true);
+ *     connect(dialog, &RobotConfig::sigRequestPoint, this,
+ *         [=](int token, utils::PointFrame frame) {
+ *             const RobotGetData robot = profinetComm->latestRobotData();
+ *             utils::RobotPoint point;
+ *             point.frame = frame;
+ *             point.valid = true;
+ *             point.ext = {robot.E1, robot.E2, robot.E3};
+ *             if (frame == utils::PointFrame::Joint)
+ *                 point.value = {robot.SJ1, robot.SJ2, robot.SJ3,
+ *                     robot.SJ4, robot.SJ5, robot.SJ6};
+ *             else
+ *                 point.value = {robot.X, robot.Y, robot.Z, robot.A, robot.B, robot.C};
+ *             dialog->slotApplyPoint(token, point);
+ *         });
+ * });
  */
 #ifndef ROBOTCONFIG_H
 #define ROBOTCONFIG_H
