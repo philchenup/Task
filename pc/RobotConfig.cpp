@@ -57,6 +57,7 @@ void fillTable(QTableWidget* table, const std::vector<utils::RobotPoint>& points
         const utils::RobotPoint& point = points[static_cast<size_t>(row)];
         auto* indexItem = new QTableWidgetItem(QString::number(row + 1));
         auto* kindItem = new QTableWidgetItem(frameText(point.frame));
+        kindItem->setSizeHint(QSize(80, qMax(kindItem->sizeHint().height(), 24)));
         auto* valueItem = new QTableWidgetItem(pointText(point));
         indexItem->setTextAlignment(Qt::AlignCenter);
         kindItem->setTextAlignment(Qt::AlignCenter);
