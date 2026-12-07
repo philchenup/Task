@@ -16,6 +16,7 @@
 #include <vtkObject.h>
 #include <vtkPNGWriter.h>
 #include <vtkRenderWindow.h>
+#include <vtkRenderWindowInteractor.h>
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 #include <vtkWindowToImageFilter.h>
@@ -219,6 +220,18 @@ void ShowPipeAndAxis(const TopoDS_Shape& shape, const std::vector<PipeCenterline
     writer->Write();
     return;
   }
-  std::cout << "PCL 窗口已打开，显示管子和中轴线。关闭窗口后程序结束。\n";
-  viewer->spin();
+  std::cout << "PCL 窗口已打开，显示管子和中轴线。关闭窗口后程序结束。\n" << std::flush;
+  // PCL 1.14 spin() only calls vtkRenderWindowInteractor::Start(). On VTK 9 that
+  // call returns immediately after the Render() inside spin(), so the window
+  // appears and then this function destroys the viewer. spinOnce keeps
+  // dispatching events until the user closes the window.
+  vtkRenderWindowInteractor* interactor = viewer->getRenderWindow()->GetInteractor();
+  if (interactor == nullptr) {
+    throw std::runtime_error("PCL 交互器未创建，窗口无法保持打开");
+  }
+  interactor->SetDone(false);
+  viewer->resetStoppedFlag();
+  while (!viewer->wasStopped()) {
+    viewer->spinOnce(100, true);
+  }
 }
