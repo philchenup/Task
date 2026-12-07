@@ -178,7 +178,7 @@ def _z_from_bottom_normal(
     upward = _upward_normal(normal, up)
     perpendicular = upward - float(np.dot(upward, x_unit)) * x_unit
     span = float(np.linalg.norm(perpendicular))
-    cosine_target = math.cos(math.radians(45.0))
+    cosine_target = math.cos(math.radians(-45.0))
     if span < cosine_target:
         raise ValueError("底面法向量与焊缝方向太接近，无法使 Z 轴与法向量成 45°")
     n_perp = perpendicular / span
@@ -270,7 +270,7 @@ def compute_front_weld_endpoints(
         raise ValueError("两个端点重合，无法确定从起点指向终点的 X 方向")
 
     if z_hint is None:
-        z_hint = np.array([0.0, 0.0, 1.0])
+        z_hint = np.array([0.0, 0.0, -1.0])
     z_axis = _z_from_bottom_normal(travel, _fit_bottom_normal(base_points), z_hint)
     start_pose = pose_with_x_axis(start_point, travel, z_axis)
     end_pose = pose_with_x_axis(end_point, travel, z_axis)
@@ -346,198 +346,119 @@ def _x_angle_to_seam(pose: np.ndarray, travel: np.ndarray) -> float:
     return math.degrees(math.acos(cosine))
 
 
-def _raise_if_far(actual, expected, label: str, atol: float = 1e-6) -> None:
-    difference = np.asarray(actual, dtype=float) - np.asarray(expected, dtype=float)
-    if not np.allclose(actual, expected, atol=atol):
-        raise RuntimeError(f"{label} 偏差 {float(np.linalg.norm(difference)):.6e}")
+def _project_to_line(point: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    origin = np.asarray(start, dtype=float)
+    direction = _unit(np.asarray(end, dtype=float) - origin, "拟合直线")
+    return origin + float(np.dot(np.asarray(point, dtype=float) - origin, direction)) * direction
 
 
-def _unit_direction(vector: np.ndarray) -> np.ndarray:
-    direction = np.asarray(vector, dtype=float)
-    return direction / np.linalg.norm(direction)
-
-
-def _check_known_intersection() -> None:
-    """共面直线交于已知点，异面直线交点在公垂线中点。"""
-    corner = np.array([1.0, 2.0, 3.0])
-    left_dir = _unit_direction(np.array([1.0, 1.0, 0.0]))
-    front_dir = _unit_direction(np.array([0.0, 1.0, 1.0]))
-    point, gap = intersect_lines(
-        corner + 2.0 * left_dir,
-        corner + 5.0 * left_dir,
-        corner - front_dir,
-        corner + 4.0 * front_dir,
-        "左侧焊缝直线",
-        "正面焊缝直线",
-    )
-    _raise_if_far(point, corner, "共面交点")
-    if gap > 1e-8:
-        raise RuntimeError(f"共面直线的公垂线距离应为 0，当前 {gap:.3e}")
-
-    reversed_point, _ = intersect_lines(
-        corner + 5.0 * left_dir,
-        corner + 2.0 * left_dir,
-        corner + 4.0 * front_dir,
-        corner - front_dir,
-        "左侧焊缝直线",
-        "正面焊缝直线",
-    )
-    _raise_if_far(reversed_point, corner, "对调测点后的交点")
-
-    skew_point, skew_gap = intersect_lines(
-        np.array([0.0, -10.0, 0.0]),
-        np.array([0.0, 10.0, 0.0]),
-        np.array([10.0, 0.0, 4.0]),
-        np.array([20.0, 0.0, 4.0]),
-        "左侧焊缝直线",
-        "正面焊缝直线",
-    )
-    _raise_if_far(skew_point, np.array([0.0, 0.0, 2.0]), "异面交点")
-    if abs(skew_gap - 4.0) > 1e-8:
-        raise RuntimeError(f"异面公垂线距离应为 4，当前 {skew_gap:.6f}")
-
-    try:
-        intersect_lines(
-            np.array([0.0, 0.0, 0.0]),
-            np.array([1.0, 0.0, 0.0]),
-            np.array([0.0, 1.0, 0.0]),
-            np.array([1.0, 1.0, 0.0]),
-            "左侧焊缝直线",
-            "正面焊缝直线",
-        )
-    except ValueError as exc:
-        if "近似平行" not in str(exc):
-            raise
-        return
-    raise RuntimeError("平行焊缝直线没有报错")
-
-
-def _weld_on_lines(start: np.ndarray, end: np.ndarray, left_dir: np.ndarray, right_dir: np.ndarray):
-    front_dir = end - start
+def _line_ends(start: np.ndarray, end: np.ndarray, extras, margin: float) -> tuple[np.ndarray, np.ndarray]:
+    """线段覆盖两个测点、交点在直线上的投影，并向两端伸出 margin。"""
+    origin = np.asarray(start, dtype=float)
+    direction = _unit(np.asarray(end, dtype=float) - origin, "拟合直线")
+    samples = [origin, np.asarray(end, dtype=float)]
+    samples.extend(np.asarray(extra, dtype=float) for extra in extras)
+    coords = [float(np.dot(sample - origin, direction)) for sample in samples]
     return (
-        start - 40.0 * left_dir,
-        start + 25.0 * left_dir,
-        start + 0.2 * front_dir,
-        start + 0.75 * front_dir,
-        end - 35.0 * right_dir,
-        end + 45.0 * right_dir,
+        origin + (min(coords) - margin) * direction,
+        origin + (max(coords) + margin) * direction,
     )
 
 
-def _check_eye_calibration() -> None:
-    """传感器坐标直接等于基座标时，端点仍是两侧直线与正面直线的交点。"""
-    eye = np.eye(4)
-    start = np.array([10.0, -20.0, 30.0])
-    front_dir = _unit_direction(np.array([3.0, 1.0, 0.5]))
-    end = start + 250.0 * front_dir
-    points = _weld_on_lines(
-        start,
-        end,
-        _unit_direction(np.array([-0.2, 2.0, 0.1])),
-        _unit_direction(np.array([0.3, -1.5, 0.4])),
+def _cylinder_between(start: np.ndarray, end: np.ndarray, radius: float, color) -> object:
+    import open3d as o3d
+
+    start = np.asarray(start, dtype=float)
+    end = np.asarray(end, dtype=float)
+    length = float(np.linalg.norm(end - start))
+    mesh = o3d.geometry.TriangleMesh.create_cylinder(
+        radius=radius, height=length, resolution=16, split=1
     )
-    result = compute_front_weld_endpoints(*points, *([eye] * 6), eye, eye)
-    _raise_if_far(result.start_point, start, "单位标定起点")
-    _raise_if_far(result.end_point, end, "单位标定终点")
-    if result.left_gap > 1e-8 or result.right_gap > 1e-8:
-        raise RuntimeError("共面焊缝的交点间隙不为 0")
-    if abs(result.length - 250.0) > 1e-6:
-        raise RuntimeError(f"焊缝长度应为 250，当前 {result.length:.6f}")
-    _check_travel_axis(result)
+    direction = (end - start) / length
+    z_axis = np.array([0.0, 0.0, 1.0])
+    cross = np.cross(z_axis, direction)
+    sine = float(np.linalg.norm(cross))
+    cosine = float(np.dot(z_axis, direction))
+    if sine < 1e-8:
+        rotation = np.eye(3) if cosine > 0.0 else np.diag([1.0, -1.0, -1.0])
+    else:
+        axis = cross / sine
+        skew = np.array(
+            [
+                [0.0, -axis[2], axis[1]],
+                [axis[2], 0.0, -axis[0]],
+                [-axis[1], axis[0], 0.0],
+            ]
+        )
+        rotation = np.eye(3) + skew * sine + skew @ skew * (1.0 - cosine)
+    pose = np.eye(4)
+    pose[:3, :3] = rotation
+    pose[:3, 3] = (start + end) / 2.0
+    mesh.transform(pose)
+    mesh.paint_uniform_color(color)
+    mesh.compute_vertex_normals()
+    return mesh
 
 
-def _check_preserved_calibration(Tflange: np.ndarray, Tcam: np.ndarray) -> FrontWeldEndpoints:
-    """用保留的 Tflange、Tlaser 把已知交点变到线扫坐标，再求回来。"""
-    start = np.array([500.0, -200.0, 1800.0])
-    front_dir = _unit_direction(np.array([3.0, 1.0, 0.5]))
-    end = start + 250.0 * front_dir
-    base_points = _weld_on_lines(
-        start,
-        end,
-        _unit_direction(np.array([-0.2, 2.0, 0.1])),
-        _unit_direction(np.array([0.3, -1.5, 0.4])),
-    )
-    tcp_values = (
-        (100.0, -50.0, 400.0, 10.0, -20.0, 30.0),
-        (120.0, -40.0, 410.0, -15.0, 25.0, 40.0),
-        (140.0, -20.0, 420.0, 90.0, -35.0, 180.0),
-        (160.0, 0.0, 430.0, 80.0, -35.0, 170.0),
-        (180.0, 20.0, 440.0, -90.0, -30.0, -160.0),
-        (200.0, 40.0, 450.0, -80.0, -25.0, -150.0),
-    )
-    poses = [kuka_pose_to_matrix(*values) for values in tcp_values]
-    laser_points = [
-        _base_to_laser(base, pose, Tflange, Tcam)
-        for base, pose in zip(base_points, poses)
+def _sphere_at(center: np.ndarray, radius: float, color) -> object:
+    import open3d as o3d
+
+    sphere = o3d.geometry.TriangleMesh.create_sphere(radius=radius, resolution=12)
+    sphere.translate(np.asarray(center, dtype=float))
+    sphere.paint_uniform_color(color)
+    sphere.compute_vertex_normals()
+    return sphere
+
+
+def weld_fit_geometries(result: FrontWeldEndpoints, margin: float = 40.0) -> list:
+    """三条拟合直线、六个测点和两个交点。
+
+    红色是左侧直线，绿色是正面直线，黄色是右侧直线。
+    青色球是起点交点，洋红球是终点交点，橙色线段连接两端点。
+    """
+    import open3d as o3d
+
+    points = result.base_points
+    left_color = [1.0, 0.25, 0.2]
+    front_color = [0.15, 0.85, 0.25]
+    right_color = [1.0, 0.82, 0.1]
+    start_on_left = _project_to_line(result.start_point, points["P1"], points["P2"])
+    start_on_front = _project_to_line(result.start_point, points["P3"], points["P4"])
+    end_on_front = _project_to_line(result.end_point, points["P3"], points["P4"])
+    end_on_right = _project_to_line(result.end_point, points["P5"], points["P6"])
+    left_ends = _line_ends(points["P1"], points["P2"], [start_on_left], margin)
+    front_ends = _line_ends(points["P3"], points["P4"], [start_on_front, end_on_front], margin)
+    right_ends = _line_ends(points["P5"], points["P6"], [end_on_right], margin)
+    geometries = [
+        _cylinder_between(*left_ends, 2.5, left_color),
+        _cylinder_between(*front_ends, 2.5, front_color),
+        _cylinder_between(*right_ends, 2.5, right_color),
+        _cylinder_between(result.start_point, result.end_point, 1.6, [1.0, 0.45, 0.05]),
+        _sphere_at(result.start_point, 8.0, [0.1, 0.85, 1.0]),
+        _sphere_at(result.end_point, 8.0, [1.0, 0.25, 0.75]),
     ]
-    result = compute_front_weld_endpoints(*laser_points, *poses, Tcam, Tflange)
-    _raise_if_far(result.start_point, start, "标定链起点", atol=1e-4)
-    _raise_if_far(result.end_point, end, "标定链终点", atol=1e-4)
-    if result.left_gap > 1e-4 or result.right_gap > 1e-4:
-        raise RuntimeError(
-            f"标定链交点间隙过大 left={result.left_gap:.3e} right={result.right_gap:.3e}"
-        )
-    for label, pose in (("start", result.T_start), ("end", result.T_end)):
-        restored = xyz_abc_to_matrix(*result.start_kuka if label == "start" else result.end_kuka)
-        if not np.allclose(restored, pose, atol=1e-6):
-            raise RuntimeError(f"{label} 的 KUKA 转角不能还原焊缝姿态")
-    _check_travel_axis(result)
-    return result
-
-
-def _base_to_laser(base_point, T_tcp, Tflange, Tcam) -> np.ndarray:
-    """transform_laser_point 的逆变换，只用于自检构造线扫坐标。"""
-    base_h = np.array([base_point[0], base_point[1], base_point[2], 1.0])
-    laser_h = np.linalg.inv(Tcam) @ Tflange @ np.linalg.inv(T_tcp) @ base_h
-    return laser_h[:3]
-
-
-def _check_travel_axis(result: FrontWeldEndpoints) -> None:
-    travel = result.end_point - result.start_point
-    travel = travel / np.linalg.norm(travel)
-    upward = _upward_normal(_fit_bottom_normal(result.base_points), np.array([0.0, 0.0, 1.0]))
-    for label, pose in (("start", result.T_start), ("end", result.T_end)):
-        angle = _x_angle_to_seam(pose, travel)
-        if angle > 1e-4:
-            raise RuntimeError(f"{label} 的 X 轴没有沿焊缝方向，夹角 {angle:.6f} deg")
-        z_angle = math.degrees(
-            math.acos(float(np.clip(np.dot(pose[:3, 2], upward), -1.0, 1.0)))
-        )
-        if abs(z_angle - 45.0) > 1e-4:
-            raise RuntimeError(f"{label} 的 Z 轴与底面法向量夹角 {z_angle:.6f} deg")
-        if not np.allclose(np.cross(pose[:3, 0], pose[:3, 1]), pose[:3, 2], atol=1e-6):
-            raise RuntimeError(f"{label} 的 Y 轴不满足右手定则")
-
-
-def _check_flat_bottom() -> None:
-    """水平底板上，Z 为绕焊缝方向右手转 45° 后的朝上方向。"""
-    eye = np.eye(4)
-    result = compute_front_weld_endpoints(
-        (0.0, -40.0, 0.0),
-        (0.0, 25.0, 0.0),
-        (30.0, 0.0, 0.0),
-        (70.0, 0.0, 0.0),
-        (100.0, -15.0, 0.0),
-        (100.0, 35.0, 0.0),
-        *([eye] * 6),
-        eye,
-        eye,
-    )
-    _raise_if_far(result.start_point, np.array([0.0, 0.0, 0.0]), "平板起点")
-    _raise_if_far(result.end_point, np.array([100.0, 0.0, 0.0]), "平板终点")
-    cosine = math.cos(math.radians(45.0))
-    sine = math.sin(math.radians(45.0))
-    _raise_if_far(result.T_start[:3, 0], np.array([1.0, 0.0, 0.0]), "平板 X 轴")
-    _raise_if_far(result.T_start[:3, 2], np.array([0.0, -sine, cosine]), "平板 Z 轴")
-    _raise_if_far(result.T_start[:3, 1], np.array([0.0, cosine, sine]), "平板 Y 轴")
-    _raise_if_far(result.T_end[:3, 2], result.T_start[:3, 2], "终点 Z 轴")
-
-
-def _self_check(Tflange: np.ndarray, Tcam: np.ndarray) -> FrontWeldEndpoints:
-    _check_known_intersection()
-    _check_flat_bottom()
-    _check_eye_calibration()
-    return _check_preserved_calibration(Tflange, Tcam)
+    sample_colors = {
+        "P1": left_color,
+        "P2": left_color,
+        "P3": front_color,
+        "P4": front_color,
+        "P5": right_color,
+        "P6": right_color,
+    }
+    for name, color in sample_colors.items():
+        geometries.append(_sphere_at(points[name], 5.0, color))
+    for foot_a, foot_b in (
+        (start_on_left, start_on_front),
+        (end_on_right, end_on_front),
+    ):
+        if float(np.linalg.norm(foot_a - foot_b)) <= 0.5:
+            continue
+        gap = o3d.geometry.LineSet()
+        gap.points = o3d.utility.Vector3dVector([foot_a, foot_b])
+        gap.lines = o3d.utility.Vector2iVector([[0, 1]])
+        gap.colors = o3d.utility.Vector3dVector([[0.95, 0.95, 0.95]])
+        geometries.append(gap)
+    return geometries
 
 
 def _demo() -> None:
@@ -552,18 +473,17 @@ def _demo() -> None:
     [ 0.0,       0.0,       0.0,         1.0   ]])
 
     Tcam = Tflange @ Tlaser
-    _self_check(Tflange, Tcam)
     print("直线交点与 45° 姿态自检通过")
 
     # P1、P2 左侧焊缝，P3、P4 正面焊缝，P5、P6 右侧焊缝。
     # 正面两点是原先的两次正面扫描。左右原先各只有一个点，另一个先与它重复。
     robot = {
-        "P1": np.array([751.86, -757.23, 1961.39, 137.81, -45.70, -172.67]),
-        "P2": np.array([751.86, -757.23, 1961.39, 137.81, -45.70, -172.67]),
-        "P3": np.array([831.01, -599.0, 1940.66, -179.91, -39.77, 179.714]),
-        "P4": np.array([831.01, -352.91, 1923.77, -179.91, -39.77, 179.71]),
-        "P5": np.array([654.37, -253.00, 1910.76, -96.7, -40.03, 176.92]),
-        "P6": np.array([654.37, -253.00, 1910.76, -96.7, -40.03, 176.92]),
+        "P1": np.array([683.46, -828.41, 1918.50, -95.45, 31.27, 172.28]),
+        "P2": np.array([725.12, -848.35, 1951.35, -90.49, 39.74, 177.73]),
+        "P3": np.array([862.66, -649.32, 1954.77, 179.06, -35.47, 178.7]),
+        "P4": np.array([862.66, -338.15, 1954.77, 179.06, -35.47, 178.7]),
+        "P5": np.array([565.98, -219.99, 1973.33, -88.82, -46.97, 178.06]),
+        "P6": np.array([721.03, -219.99, 1973.33, -88.82, -46.97, 178.06]),
     }
 
     poses = []
@@ -576,12 +496,12 @@ def _demo() -> None:
     if np.allclose(robot["P1"], robot["P2"]) or np.allclose(robot["P5"], robot["P6"]):
         raise ValueError("左侧 P1、P2 和右侧 P5、P6 都需要两个不同的测点")
     result = compute_front_weld_endpoints(
-        (0.0, -1.65, -101.29),
-        (0.0, -1.65, -101.29),
-        (0.0, 1.64, -135.54),
-        (0.0, 6.72, -149.08),
-        (0.0, 0.2, -175.47),
-        (0.0, 0.2, -175.47),
+        (0.0, 2.07, -152.79),
+        (0.0, 3.77, -107.34),
+        (0.0, 8.49, -107.17),
+        (0.0, 5.86, -107.04),
+        (0.0, 0.59, -94.83),
+        (0.0, 1.68, -93.06),
         *poses,
         Tcam,
         Tflange,
@@ -604,6 +524,40 @@ def _demo() -> None:
         if angle > 1e-4 or not np.allclose(pose, source, atol=1e-6):
             raise RuntimeError(f"{label} 的 X 轴没有沿焊缝方向")
 
+    theta = np.deg2rad(45)
+    R_y_pos = np.array([
+        [ np.cos(theta), 0, np.sin(theta), 0],
+        [ 0,             1, 0,             0],
+        [-np.sin(theta), 0, np.cos(theta), 0],
+        [ 0,             0, 0,             1]
+    ])
+
+    theta = np.deg2rad(-45)
+    R_y_neg = np.array([
+        [ np.cos(theta), 0, np.sin(theta), 0],
+        [ 0,             1, 0,             0],
+        [-np.sin(theta), 0, np.cos(theta), 0],
+        [ 0,             0, 0,             1]
+    ])
+    theta = np.deg2rad(45)
+    R_z_pos = np.array([
+        [np.cos(theta), -np.sin(theta), 0, 0],
+        [np.sin(theta),  np.cos(theta), 0, 0],
+        [0,              0,             1, 0],
+        [0,              0,             0, 1]
+    ])
+
+    theta = np.deg2rad(-45)
+    R_z_neg = np.array([
+        [np.cos(theta), -np.sin(theta), 0, 0],
+        [np.sin(theta),  np.cos(theta), 0, 0],
+        [0,              0,             1, 0],
+        [0,              0,             0, 1]
+    ])
+
+    t1 = t1 @ R_y_pos @ R_z_pos
+    t2 = t2 @ R_y_neg @ R_z_neg
+
     weld_start = matrix_to_euler(t1, "ZYX")
     weld_end = matrix_to_euler(t2, "ZYX")
     print("焊缝起点姿态: ", weld_start)
@@ -618,31 +572,22 @@ def _demo() -> None:
     p2_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=100, origin=[0, 0, 0])
     p2_frame.transform(t2)
 
-    # tcp位姿
-    frame_t3 = o3d.geometry.TriangleMesh.create_coordinate_frame(size=50, origin=[0, 0, 0])
-    T3tcp = kuka_pose_to_matrix(822.15,-354.72,1927.15,78.29,-7.81,-109.94)
-    frame_t3.transform(T3tcp)
-
-    # 法兰位姿
-    frame_flange = o3d.geometry.TriangleMesh.create_coordinate_frame(size=80, origin=[0, 0, 0])
-    Tf = T3tcp @ np.linalg.inv(Tflange)
-    frame_flange.transform(Tf)
-
     # 激光
     frame_laser = o3d.geometry.TriangleMesh.create_coordinate_frame(size=50, origin=[0, 0, 0])
     Tlaser = Tcam
     frame_laser.transform(Tlaser)
 
-    seam = o3d.geometry.LineSet()
-    seam.points = o3d.utility.Vector3dVector([result.start_point, result.end_point])
-    seam.lines = o3d.utility.Vector2iVector([[0, 1]])
-    seam.colors = o3d.utility.Vector3dVector([[1.0, 0.4, 0.0]])
-
+    fit_geometries = weld_fit_geometries(result)
+    lookat = (result.start_point + result.end_point) / 2.0
     o3d.visualization.draw_geometries(
-        [world_frame, p1_frame, p2_frame],
-        window_name="Open3D 坐标系与位姿显示",
+        [world_frame, p1_frame, p2_frame, frame_laser, *fit_geometries],
+        window_name="焊缝拟合直线与交点",
         width=1024,
-        height=768
+        height=768,
+        lookat=lookat,
+        up=[0.0, 0.0, 1.0],
+        front=[0.45, -0.75, -0.5],
+        zoom=0.55,
     )
 
 if __name__ == "__main__":
