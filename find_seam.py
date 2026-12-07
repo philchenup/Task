@@ -18,7 +18,8 @@ Tflange 是 TCP 相对于法兰的位姿，T1..T6 是 TCP 在同一基座标下�
 左侧焊缝直线由 P1、P2 确定，正面焊缝直线由 P3、P4 确定，右侧焊缝直线由
 P5、P6 确定。起点是左侧直线与正面直线的交点，终点是右侧直线与正面直线的
 交点。两条直线异面时，交点取公垂线段的中点。
-两端姿态的 X 轴都从起点指向终点。
+P1..P6 拟合底面。两端姿态的 X 轴从起点指向终点，Z 轴与向上的底面法向量成
+45°，Y 轴由右手定则确定。
 
 KUKA 的 ABC 是 R = Rz(A) Ry(B) Rx(C)。显示或下发这组角度时必须用同一套
 旋转。若改成 Rx(A) Ry(B) Rz(C)，同一组 ABC 的 X 轴会离开焊缝。
@@ -145,6 +146,52 @@ def intersect_lines(
     return 0.5 * (closest_a + closest_c), float(np.linalg.norm(closest_a - closest_c))
 
 
+def _fit_bottom_normal(base_points: dict[str, np.ndarray]) -> np.ndarray:
+    """用 P1..P6 的最佳拟合平面求底面法向量，方向尚未区分正反。"""
+    cloud = np.stack(
+        [np.asarray(base_points[name], dtype=float) for name in ("P1", "P2", "P3", "P4", "P5", "P6")]
+    )
+    centered = cloud - cloud.mean(axis=0)
+    _, singular, vh = np.linalg.svd(centered, full_matrices=False)
+    if float(singular[1]) < _MIN_LENGTH:
+        raise ValueError("P1 到 P6 近似共线，无法拟合底面法向量")
+    return np.asarray(vh[-1], dtype=float)
+
+
+def _upward_normal(normal: np.ndarray, up: np.ndarray) -> np.ndarray:
+    direction = _unit(normal, "底面法向量")
+    if float(np.dot(direction, up)) < 0.0:
+        return -direction
+    return direction
+
+
+def _z_from_bottom_normal(
+    travel: np.ndarray, normal: np.ndarray, up: np.ndarray
+) -> np.ndarray:
+    """焊缝 Z 轴：与向上的底面法向量成 45°，并且垂直于焊缝方向。
+
+    满足该夹角的方向有两个。取更朝上的一个；二者一样朝上时，绕焊缝 X 轴
+    按右手方向转 45°。
+    """
+    x_unit = _unit(travel, "焊缝 X 方向")
+    up = _unit(up, "向上方向")
+    upward = _upward_normal(normal, up)
+    perpendicular = upward - float(np.dot(upward, x_unit)) * x_unit
+    span = float(np.linalg.norm(perpendicular))
+    cosine_target = math.cos(math.radians(45.0))
+    if span < cosine_target:
+        raise ValueError("底面法向量与焊缝方向太接近，无法使 Z 轴与法向量成 45°")
+    n_perp = perpendicular / span
+    side = np.cross(x_unit, n_perp)
+    cos_phi = cosine_target / span
+    sin_phi = math.sqrt(max(0.0, 1.0 - cos_phi * cos_phi))
+    tilted_positive = cos_phi * n_perp + sin_phi * side
+    tilted_negative = cos_phi * n_perp - sin_phi * side
+    if float(np.dot(tilted_negative, up)) > float(np.dot(tilted_positive, up)):
+        return tilted_negative
+    return tilted_positive
+
+
 def pose_with_x_axis(
     origin: np.ndarray, x_axis: np.ndarray, z_hint: np.ndarray
 ) -> np.ndarray:
@@ -186,7 +233,8 @@ def compute_front_weld_endpoints(
     p1、p2 为左侧焊缝两点，p5、p6 为右侧焊缝两点，p3、p4 为正面焊缝两点。
     线扫坐标长度为 2 时按 (y, z) 处理并补 x = 0，
     长度为 3 时按传感器坐标系下的 (x, y, z)。
-    不传 z_hint 时，用正面焊缝两次扫描 T3、T4 的 TCP Z 轴平均值保留焊枪倾角。
+    P1..P6 拟合底面。X 从起点指向终点，Z 与向上的底面法向量成 45°，
+    Y 由右手定则确定。不传 z_hint 时，向上方向取基座标 +Z。
     焊接方向相反时，对调左侧 (p1, T1)、(p2, T2) 与右侧 (p5, T5)、(p6, T6)。
     """
     samples = (
@@ -222,9 +270,10 @@ def compute_front_weld_endpoints(
         raise ValueError("两个端点重合，无法确定从起点指向终点的 X 方向")
 
     if z_hint is None:
-        z_hint = _average_tcp_z(T3, T4)
-    start_pose = pose_with_x_axis(start_point, travel, z_hint)
-    end_pose = pose_with_x_axis(end_point, travel, z_hint)
+        z_hint = np.array([0.0, 0.0, 1.0])
+    z_axis = _z_from_bottom_normal(travel, _fit_bottom_normal(base_points), z_hint)
+    start_pose = pose_with_x_axis(start_point, travel, z_axis)
+    end_pose = pose_with_x_axis(end_point, travel, z_axis)
     return FrontWeldEndpoints(
         start_point=start_point,
         end_point=end_point,
@@ -278,20 +327,6 @@ def _perpendicular_z(z_hint: np.ndarray, x_unit: np.ndarray) -> np.ndarray:
         if float(np.linalg.norm(projected)) >= _MIN_LENGTH:
             return projected / np.linalg.norm(projected)
     raise ValueError("无法由 z_hint 构成与 X 垂直的 Z 轴")
-
-
-def _average_tcp_z(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    z_first = _tcp_z(first, "T3")
-    z_second = _tcp_z(second, "T4")
-    averaged = z_first + z_second
-    if float(np.linalg.norm(averaged)) < _MIN_LENGTH:
-        return z_first
-    return averaged
-
-
-def _tcp_z(pose: np.ndarray, name: str) -> np.ndarray:
-    matrix = _as_rigid(pose, name)
-    return _unit(matrix[:3, 2], f"{name} 的 Z 轴")
 
 
 def xyz_abc_to_matrix(x, y, z, A, B, C, degrees=True):
@@ -460,14 +495,47 @@ def _base_to_laser(base_point, T_tcp, Tflange, Tcam) -> np.ndarray:
 def _check_travel_axis(result: FrontWeldEndpoints) -> None:
     travel = result.end_point - result.start_point
     travel = travel / np.linalg.norm(travel)
+    upward = _upward_normal(_fit_bottom_normal(result.base_points), np.array([0.0, 0.0, 1.0]))
     for label, pose in (("start", result.T_start), ("end", result.T_end)):
         angle = _x_angle_to_seam(pose, travel)
         if angle > 1e-4:
             raise RuntimeError(f"{label} 的 X 轴没有沿焊缝方向，夹角 {angle:.6f} deg")
+        z_angle = math.degrees(
+            math.acos(float(np.clip(np.dot(pose[:3, 2], upward), -1.0, 1.0)))
+        )
+        if abs(z_angle - 45.0) > 1e-4:
+            raise RuntimeError(f"{label} 的 Z 轴与底面法向量夹角 {z_angle:.6f} deg")
+        if not np.allclose(np.cross(pose[:3, 0], pose[:3, 1]), pose[:3, 2], atol=1e-6):
+            raise RuntimeError(f"{label} 的 Y 轴不满足右手定则")
+
+
+def _check_flat_bottom() -> None:
+    """水平底板上，Z 为绕焊缝方向右手转 45° 后的朝上方向。"""
+    eye = np.eye(4)
+    result = compute_front_weld_endpoints(
+        (0.0, -40.0, 0.0),
+        (0.0, 25.0, 0.0),
+        (30.0, 0.0, 0.0),
+        (70.0, 0.0, 0.0),
+        (100.0, -15.0, 0.0),
+        (100.0, 35.0, 0.0),
+        *([eye] * 6),
+        eye,
+        eye,
+    )
+    _raise_if_far(result.start_point, np.array([0.0, 0.0, 0.0]), "平板起点")
+    _raise_if_far(result.end_point, np.array([100.0, 0.0, 0.0]), "平板终点")
+    cosine = math.cos(math.radians(45.0))
+    sine = math.sin(math.radians(45.0))
+    _raise_if_far(result.T_start[:3, 0], np.array([1.0, 0.0, 0.0]), "平板 X 轴")
+    _raise_if_far(result.T_start[:3, 2], np.array([0.0, -sine, cosine]), "平板 Z 轴")
+    _raise_if_far(result.T_start[:3, 1], np.array([0.0, cosine, sine]), "平板 Y 轴")
+    _raise_if_far(result.T_end[:3, 2], result.T_start[:3, 2], "终点 Z 轴")
 
 
 def _self_check(Tflange: np.ndarray, Tcam: np.ndarray) -> FrontWeldEndpoints:
     _check_known_intersection()
+    _check_flat_bottom()
     _check_eye_calibration()
     return _check_preserved_calibration(Tflange, Tcam)
 
@@ -484,8 +552,40 @@ def _demo() -> None:
     [ 0.0,       0.0,       0.0,         1.0   ]])
 
     Tcam = Tflange @ Tlaser
-    result = _self_check(Tflange, Tcam)
-    print("直线交点自检通过。下面的起点和终点来自构造几何，实扫请传入 p1..p6 与 T1..T6。")
+    _self_check(Tflange, Tcam)
+    print("直线交点与 45° 姿态自检通过")
+
+    # P1、P2 左侧焊缝，P3、P4 正面焊缝，P5、P6 右侧焊缝。
+    # 正面两点是原先的两次正面扫描。左右原先各只有一个点，另一个先与它重复。
+    robot = {
+        "P1": np.array([751.86, -757.23, 1961.39, 137.81, -45.70, -172.67]),
+        "P2": np.array([751.86, -757.23, 1961.39, 137.81, -45.70, -172.67]),
+        "P3": np.array([831.01, -599.0, 1940.66, -179.91, -39.77, 179.714]),
+        "P4": np.array([831.01, -352.91, 1923.77, -179.91, -39.77, 179.71]),
+        "P5": np.array([654.37, -253.00, 1910.76, -96.7, -40.03, 176.92]),
+        "P6": np.array([654.37, -253.00, 1910.76, -96.7, -40.03, 176.92]),
+    }
+
+    poses = []
+    for point in robot.values():
+        poses.append(
+            kuka_pose_to_matrix(
+                point[0], point[1], point[2], point[3], point[4], point[5]
+            )
+        )
+    if np.allclose(robot["P1"], robot["P2"]) or np.allclose(robot["P5"], robot["P6"]):
+        raise ValueError("左侧 P1、P2 和右侧 P5、P6 都需要两个不同的测点")
+    result = compute_front_weld_endpoints(
+        (0.0, -1.65, -101.29),
+        (0.0, -1.65, -101.29),
+        (0.0, 1.64, -135.54),
+        (0.0, 6.72, -149.08),
+        (0.0, 0.2, -175.47),
+        (0.0, 0.2, -175.47),
+        *poses,
+        Tcam,
+        Tflange,
+    )
     print(result)
     print("start", result.start_kuka)
     print("end", result.end_kuka)
@@ -503,40 +603,6 @@ def _demo() -> None:
         print(f"{label} X 与焊缝夹角 {angle:.6f} deg")
         if angle > 1e-4 or not np.allclose(pose, source, atol=1e-6):
             raise RuntimeError(f"{label} 的 X 轴没有沿焊缝方向")
-
-    theta = np.deg2rad(45)
-    R_y_pos = np.array([
-        [ np.cos(theta), 0, np.sin(theta), 0],
-        [ 0,             1, 0,             0],
-        [-np.sin(theta), 0, np.cos(theta), 0],
-        [ 0,             0, 0,             1]
-    ])
-
-    theta = np.deg2rad(-45)
-    R_y_neg = np.array([
-        [ np.cos(theta), 0, np.sin(theta), 0],
-        [ 0,             1, 0,             0],
-        [-np.sin(theta), 0, np.cos(theta), 0],
-        [ 0,             0, 0,             1]
-    ])
-    theta = np.deg2rad(45)
-    R_z_pos = np.array([
-        [np.cos(theta), -np.sin(theta), 0, 0],
-        [np.sin(theta),  np.cos(theta), 0, 0],
-        [0,              0,             1, 0],
-        [0,              0,             0, 1]
-    ])
-
-    theta = np.deg2rad(-45)
-    R_z_neg = np.array([
-        [np.cos(theta), -np.sin(theta), 0, 0],
-        [np.sin(theta),  np.cos(theta), 0, 0],
-        [0,              0,             1, 0],
-        [0,              0,             0, 1]
-    ])
-
-    t1 = t1 @ R_y_pos @ R_z_pos
-    t2 = t2 @ R_y_neg @ R_z_neg
 
     weld_start = matrix_to_euler(t1, "ZYX")
     weld_end = matrix_to_euler(t2, "ZYX")
