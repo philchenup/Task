@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
-void RenderCenterline(const TopoDS_Shape& shape,
-                      const std::vector<PipeCenterline>& pipes,
-                      const std::string& png_path);
+// Open a PCL window with the pipe mesh and its centerline.
+// When screenshot is not empty, render off-screen and write that PNG instead.
+void ShowPipeAndAxis(const TopoDS_Shape& shape,
+                     const std::vector<PipeCenterline>& pipes,
+                     const std::string& screenshot = {});

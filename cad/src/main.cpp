@@ -8,8 +8,9 @@
 namespace {
 
 void Usage() {
-  std::cerr << "用法: pipe_axis <step文件> [结果图.png]\n"
-            << "  直接传入 STEP 路径，提取完整弯管的中轴线。\n";
+  std::cerr << "用法: pipe_axis <step文件> [截图.png]\n"
+            << "  直接传入 STEP 路径，用 PCL 同时显示管子和中轴线。\n"
+            << "  给出截图路径时离屏保存 PNG，否则打开交互窗口。\n";
 }
 
 }  // namespace
@@ -37,8 +38,8 @@ int main(int argc, char** argv) {
     report.path = step_path;
     report.unit = unit.first;
     std::cout << FormatReport(report);
+    ShowPipeAndAxis(shape, report.pipes, render_path);
     if (!render_path.empty()) {
-      RenderCenterline(shape, report.pipes, render_path);
       std::cout << "已写入 " << render_path << "\n";
     }
     return report.pipes.empty() ? 2 : 0;
