@@ -1,5 +1,4 @@
 #include "centerline.h"
-#include "elbow_pipe.h"
 #include "render.h"
 #include "step_io.h"
 
@@ -9,60 +8,29 @@
 namespace {
 
 void Usage() {
-  std::cerr << "用法: pipe_axis [--make model.step] [model.step] [--render out.png]\n"
-            << "  用 OpenCASCADE 从完整弯管 STEP 中提取中轴线。\n"
-            << "  --make 生成一根截面为完整圆周、路径含 90 度弯头的圆管。\n";
+  std::cerr << "用法: pipe_axis <step文件> [结果图.png]\n"
+            << "  直接传入 STEP 路径，提取完整弯管的中轴线。\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string make_path;
-  std::string step_path;
-  std::string render_path;
-  for (int index = 1; index < argc; ++index) {
-    const std::string argument = argv[index];
-    auto need_value = [&](const char* name) {
-      if (index + 1 >= argc) {
-        throw std::runtime_error(std::string(name) + " 缺少路径");
-      }
-      return std::string(argv[++index]);
-    };
-    try {
-      if (argument == "--make") {
-        make_path = need_value("--make");
-      } else if (argument == "--render") {
-        render_path = need_value("--render");
-      } else if (argument == "--help" || argument == "-h") {
-        Usage();
-        return 0;
-      } else if (!argument.empty() && argument[0] == '-') {
-        Usage();
-        return 2;
-      } else {
-        step_path = argument;
-      }
-    } catch (const std::exception& error) {
-      std::cerr << error.what() << "\n";
+  if (argc == 2) {
+    const std::string argument = argv[1];
+    if (argument == "--help" || argument == "-h") {
       Usage();
-      return 2;
+      return 0;
     }
   }
+  if (argc < 2 || argc > 3 || argv[1][0] == '\0' || argv[1][0] == '-') {
+    Usage();
+    return 2;
+  }
 
+  const std::string step_path = argv[1];
+  const std::string render_path = argc == 3 ? argv[2] : "";
   try {
     SilenceOcctMessages();
-    if (!make_path.empty()) {
-      WriteStep(MakeSampleElbow(), make_path);
-      if (step_path.empty()) {
-        step_path = make_path;
-      }
-      std::cout << "已写入 " << make_path << "\n";
-    }
-    if (step_path.empty()) {
-      Usage();
-      return 2;
-    }
-
     const TopoDS_Shape shape = ReadStep(step_path);
     CenterlineReport report = AnalyzeShape(shape);
     const auto unit = ReadLengthUnit(step_path);
