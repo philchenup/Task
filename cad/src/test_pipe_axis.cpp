@@ -119,12 +119,14 @@ int main() {
     return std::abs(direction.X() - x) < 1e-9 && std::abs(direction.Y() - y) < 1e-9 &&
            std::abs(direction.Z() - z) < 1e-9;
   };
-  CHECK(near_dir(discrete[0].xDir, 1.0, 0.0, 0.0));
-  CHECK(near_dir(discrete[0].zDir, 0.0, 0.0, -1.0));
-  CHECK(near_dir(discrete[0].yDir, 0.0, -1.0, 0.0));
-  CHECK(near_dir(discrete[1].xDir, 0.0, 1.0, 0.0));
-  CHECK(near_dir(discrete[1].zDir, 0.0, 0.0, -1.0));
-  CHECK(near_dir(discrete[2].xDir, 0.0, 1.0, 0.0));
+  CHECK(near_dir(discrete[0].yDir, 1.0, 0.0, 0.0));
+  CHECK(near_dir(discrete[0].xDir, 0.0, -1.0, 0.0));
+  CHECK(near_dir(discrete[0].zDir, 0.0, 0.0, 1.0));
+  CHECK(near_dir(discrete[1].yDir, 0.0, 1.0, 0.0));
+  CHECK(near_dir(discrete[1].xDir, 1.0, 0.0, 0.0));
+  CHECK(near_dir(discrete[1].zDir, 0.0, 0.0, 1.0));
+  CHECK(near_dir(discrete[2].yDir, 0.0, 1.0, 0.0));
+  CHECK(near_dir(discrete[2].xDir, 1.0, 0.0, 0.0));
 
   if (g_failures != 0) {
     std::cerr << g_failures << " checks failed\n";
