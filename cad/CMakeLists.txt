@@ -16,6 +16,7 @@ add_library(pipe_core
   src/elbow_pipe.cpp
   src/step_io.cpp
   src/centerline.cpp
+  src/discrete_point.cpp
   src/render.cpp
 )
 target_include_directories(pipe_core PUBLIC

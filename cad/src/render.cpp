@@ -1,3 +1,4 @@
+#include "discrete_point.h"
 #include "render.h"
 
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -141,17 +142,18 @@ void AddModels(pcl::visualization::PCLVisualizer& viewer, const pcl::PolygonMesh
   for (const PipeCenterline& pipe : pipes) {
     const std::vector<Vec3> polyline = SamplePipe(pipe);
     const std::vector<gp_Pnt> axis = ToAxisPoints(polyline);
-    for (std::size_t index = 1; index < axis.size(); ++index) {
+    const std::vector<DiscretePoint> discrete = ToDiscretePoints(axis);
+    for (std::size_t index = 1; index < discrete.size(); ++index) {
       const std::string id = "axis-" + std::to_string(shape_index++);
-      viewer.addLine(ToPoint(axis[index - 1]), ToPoint(axis[index]), 0.86, 0.12, 0.12, id);
+      viewer.addLine(ToPoint(discrete[index - 1].position), ToPoint(discrete[index].position), 0.86, 0.12, 0.12, id);
       viewer.setShapeRenderingProperties(pcl::visualization::PCL_VISUALIZER_LINE_WIDTH, 5.0, id);
     }
-    if (!axis.empty()) {
+    if (!discrete.empty()) {
       const double radius = std::max(2.0, pipe.outer_radius * 0.12);
       const std::string start_id = "axis-end-" + std::to_string(shape_index++);
       const std::string end_id = "axis-end-" + std::to_string(shape_index++);
-      viewer.addSphere(ToPoint(axis.front()), radius, 0.86, 0.12, 0.12, start_id);
-      viewer.addSphere(ToPoint(axis.back()), radius, 0.86, 0.12, 0.12, end_id);
+      viewer.addSphere(ToPoint(discrete.front().position), radius, 0.86, 0.12, 0.12, start_id);
+      viewer.addSphere(ToPoint(discrete.back().position), radius, 0.86, 0.12, 0.12, end_id);
     }
   }
 }
