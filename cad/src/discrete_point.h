@@ -12,7 +12,7 @@ struct DiscretePoint {
   gp_Dir zDir;
 };
 
-// yDir is the tangent from this point to the next point.
-// xDir follows the world +X axis and stays perpendicular to yDir.
-// zDir is xDir crossed with yDir.
+// zDir is the tangent from the next point back to this point.
+// xDir follows the world +Z axis and stays perpendicular to zDir.
+// yDir is zDir crossed with xDir.
 std::vector<DiscretePoint> ToDiscretePoints(const std::vector<gp_Pnt>& points);
