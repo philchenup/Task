@@ -115,18 +115,15 @@ int main() {
                                             gp_Pnt(100.0, 100.0, 0.0)};
   const std::vector<DiscretePoint> discrete = ToDiscretePoints(frame_points);
   CHECK(discrete.size() == 3);
-  const double half = std::sqrt(0.5);
   auto near_dir = [](const gp_Dir& direction, double x, double y, double z) {
     return std::abs(direction.X() - x) < 1e-9 && std::abs(direction.Y() - y) < 1e-9 &&
            std::abs(direction.Z() - z) < 1e-9;
   };
   CHECK(near_dir(discrete[0].xDir, 1.0, 0.0, 0.0));
-  CHECK(near_dir(discrete[0].zDir, 0.0, half, -half));
-  CHECK(near_dir(discrete[0].yDir, discrete[0].zDir.Crossed(discrete[0].xDir).X(),
-                 discrete[0].zDir.Crossed(discrete[0].xDir).Y(),
-                 discrete[0].zDir.Crossed(discrete[0].xDir).Z()));
+  CHECK(near_dir(discrete[0].zDir, 0.0, 0.0, -1.0));
+  CHECK(near_dir(discrete[0].yDir, 0.0, -1.0, 0.0));
   CHECK(near_dir(discrete[1].xDir, 0.0, 1.0, 0.0));
-  CHECK(near_dir(discrete[1].zDir, -half, 0.0, -half));
+  CHECK(near_dir(discrete[1].zDir, 0.0, 0.0, -1.0));
   CHECK(near_dir(discrete[2].xDir, 0.0, 1.0, 0.0));
 
   if (g_failures != 0) {

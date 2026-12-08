@@ -4,7 +4,6 @@
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
-#include <cmath>
 #include <vector>
 
 struct DiscretePoint {
@@ -15,10 +14,9 @@ struct DiscretePoint {
 };
 
 // xDir is the tangent from this point to the next point.
-// zDir is perpendicular to xDir and 45 degrees below the world XOY plane.
+// zDir is world down, projected so it stays perpendicular to xDir.
 // yDir is zDir crossed with xDir.
 inline const auto ToDiscretePoints = [](const std::vector<gp_Pnt>& points) {
-  constexpr double kPi = 3.14159265358979323846;
   const auto tangentAt = [&points](std::size_t index) -> gp_Dir {
     if (index + 1 < points.size()) {
       const gp_Vec edge(points[index], points[index + 1]);
@@ -36,16 +34,10 @@ inline const auto ToDiscretePoints = [](const std::vector<gp_Pnt>& points) {
   };
   const auto downwardNormal = [](const gp_Dir& xDir) -> gp_Dir {
     const gp_Vec tangent(xDir);
-    gp_Vec side = gp_Vec(0.0, 0.0, 1.0).Crossed(tangent);
-    if (side.SquareMagnitude() < 1e-16) {
-      side = gp_Vec(1.0, 0.0, 0.0);
-    } else {
-      side.Normalize();
-    }
-    gp_Vec downward = side * std::cos(kPi / 4.0) + gp_Vec(0.0, 0.0, -1.0) * std::sin(kPi / 4.0);
+    gp_Vec downward(0.0, 0.0, -1.0);
     downward -= tangent * downward.Dot(tangent);
     if (downward.SquareMagnitude() < 1e-16) {
-      downward = side;
+      downward = gp_Vec(1.0, 0.0, 0.0);
     }
     return gp_Dir(downward);
   };
