@@ -2,6 +2,7 @@
 
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
+#include <gp_Pnt.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -30,8 +31,19 @@
 
 namespace {
 
-pcl::PointXYZ ToPoint(Vec3 point) {
-  return pcl::PointXYZ(static_cast<float>(point.x), static_cast<float>(point.y), static_cast<float>(point.z));
+gp_Pnt ToPnt(Vec3 point) { return gp_Pnt(point.x, point.y, point.z); }
+
+pcl::PointXYZ ToPoint(const gp_Pnt& point) {
+  return pcl::PointXYZ(static_cast<float>(point.X()), static_cast<float>(point.Y()), static_cast<float>(point.Z()));
+}
+
+std::vector<gp_Pnt> ToAxisPoints(const std::vector<Vec3>& polyline) {
+  std::vector<gp_Pnt> points;
+  points.reserve(polyline.size());
+  for (const Vec3& point : polyline) {
+    points.push_back(ToPnt(point));
+  }
+  return points;
 }
 
 std::vector<Vec3> SampleSegment(const CenterSegment& segment) {
@@ -128,17 +140,18 @@ void AddModels(pcl::visualization::PCLVisualizer& viewer, const pcl::PolygonMesh
   int shape_index = 0;
   for (const PipeCenterline& pipe : pipes) {
     const std::vector<Vec3> polyline = SamplePipe(pipe);
-    for (std::size_t index = 1; index < polyline.size(); ++index) {
+    const std::vector<gp_Pnt> axis = ToAxisPoints(polyline);
+    for (std::size_t index = 1; index < axis.size(); ++index) {
       const std::string id = "axis-" + std::to_string(shape_index++);
-      viewer.addLine(ToPoint(polyline[index - 1]), ToPoint(polyline[index]), 0.86, 0.12, 0.12, id);
+      viewer.addLine(ToPoint(axis[index - 1]), ToPoint(axis[index]), 0.86, 0.12, 0.12, id);
       viewer.setShapeRenderingProperties(pcl::visualization::PCL_VISUALIZER_LINE_WIDTH, 5.0, id);
     }
-    if (!polyline.empty()) {
+    if (!axis.empty()) {
       const double radius = std::max(2.0, pipe.outer_radius * 0.12);
       const std::string start_id = "axis-end-" + std::to_string(shape_index++);
       const std::string end_id = "axis-end-" + std::to_string(shape_index++);
-      viewer.addSphere(ToPoint(polyline.front()), radius, 0.86, 0.12, 0.12, start_id);
-      viewer.addSphere(ToPoint(polyline.back()), radius, 0.86, 0.12, 0.12, end_id);
+      viewer.addSphere(ToPoint(axis.front()), radius, 0.86, 0.12, 0.12, start_id);
+      viewer.addSphere(ToPoint(axis.back()), radius, 0.86, 0.12, 0.12, end_id);
     }
   }
 }
