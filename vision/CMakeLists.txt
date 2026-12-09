@@ -11,7 +11,7 @@ if(NOT CT_BASE_INCLUDE_DIR)
 endif()
 
 find_package(PCL CONFIG REQUIRED COMPONENTS common kdtree search)
-find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(remove_overlapped_objects STATIC
