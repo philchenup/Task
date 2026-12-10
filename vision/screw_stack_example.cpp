@@ -1,9 +1,11 @@
 /**
  * @file screw_stack_example.cpp
- * @brief 把十六颗螺丝挤在盒子里，四颗被压住的位姿各不相同，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
+ * @brief 把十六颗螺丝挤在盒子里，Z 轴指向盒心上方的坐标系 A，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
  *
  * 点云单位是毫米。螺丝轴沿 X，头部在 +X，与常见的 PLY 螺丝模板一致。
  * 盒子里 Z 朝上，相机在上方，所以使用 DepthAxis::NegZ：Z 更大的螺丝压住下面的螺丝。
+ * 每颗螺丝的位姿坐标系画在它的中心上，Z 轴指向盒子中心正上方的坐标系 A。
+ * A 的默认高度是盒心上方 200 mm。螺丝倾斜角是 atan(水平距离 / 高度差)，高度变了倾斜就变。
  * 未压住的螺丝涂成绿色，压住的螺丝涂成红色，盒子是灰色。
  *
  * 不传 PLY 时，程序生成一颗近似 M8×40 的圆柱头螺丝，写成二进制 PLY 再读回来。
@@ -15,6 +17,7 @@
  *   cmake --build build --target screw_stack_example
  *   ./build/screw_stack_example
  *   ./build/screw_stack_example /path/to/screw.ply --show
+ *   ./build/screw_stack_example --aim-height 400
  *
  * --show 打开可旋转的 VTK 窗口，直到关掉窗口。不加 --show 时仍会用 VTK 渲染，
  * 并把截图和着色 PLY 写到 screw-vis/（可用 --out 或 SCREW_VIS_DIR 修改）。
@@ -512,19 +515,43 @@ struct ScrewPlacement
     std::string name;
     Eigen::Affine3f pose = Eigen::Affine3f::Identity();
     float yaw_deg = 0.0f;
-    float pitch_deg = 0.0f;
-    float roll_deg = 0.0f;
+    float lean_deg = 0.0f;
     bool upper = false;
     bool covered = false;
 };
 
-Eigen::Matrix3f screwRotation(float yaw_deg, float pitch_deg, float roll_deg)
+// 螺丝轴（局部 X）尽量保持给定的水平朝向，局部 Z 指向 aim。
+// 倾斜角等于 atan(水平距离 / (aim.z - 中心.z))，所以 A 升高时倾斜变小。
+Eigen::Matrix3f rotationAimingZ(float yaw_deg, const Eigen::Vector3f& origin, const Eigen::Vector3f& aim)
 {
-    const float rad = kPi / 180.0f;
-    return (Eigen::AngleAxisf(yaw_deg * rad, Eigen::Vector3f::UnitZ())
-            * Eigen::AngleAxisf(pitch_deg * rad, Eigen::Vector3f::UnitY())
-            * Eigen::AngleAxisf(roll_deg * rad, Eigen::Vector3f::UnitX()))
-        .toRotationMatrix();
+    Eigen::Vector3f z_axis = aim - origin;
+    if (z_axis.norm() < 1.0e-3f)
+        z_axis = Eigen::Vector3f::UnitZ();
+    else
+        z_axis.normalize();
+
+    const float yaw = yaw_deg * kPi / 180.0f;
+    const Eigen::Vector3f shaft(std::cos(yaw), std::sin(yaw), 0.0f);
+    Eigen::Vector3f x_axis = shaft - shaft.dot(z_axis) * z_axis;
+    if (x_axis.squaredNorm() < 1.0e-8f) {
+        const Eigen::Vector3f helper =
+            std::abs(z_axis.z()) < 0.9f ? Eigen::Vector3f::UnitZ() : Eigen::Vector3f::UnitX();
+        x_axis = helper.cross(z_axis);
+    }
+    x_axis.normalize();
+    const Eigen::Vector3f y_axis = z_axis.cross(x_axis).normalized();
+
+    Eigen::Matrix3f rotation;
+    rotation.col(0) = x_axis;
+    rotation.col(1) = y_axis;
+    rotation.col(2) = z_axis;
+    return rotation;
+}
+
+float leanDegrees(const Eigen::Vector3f& z_axis)
+{
+    const float cosine = std::clamp(z_axis.normalized().dot(Eigen::Vector3f::UnitZ()), -1.0f, 1.0f);
+    return std::acos(cosine) * 180.0f / kPi;
 }
 
 void rotatedZRange(const ct::Cloud& model, const Eigen::Matrix3f& rotation, float& min_z, float& max_z)
@@ -544,54 +571,67 @@ void rotatedZRange(const ct::Cloud& model, const Eigen::Matrix3f& rotation, floa
     }
 }
 
-Eigen::Affine3f poseWithBottom(const ct::Cloud& model, float x, float y, float bottom_z,
-                               float yaw_deg, float pitch_deg, float roll_deg)
+Eigen::Affine3f poseSeated(const ct::Cloud& model, float x, float y, float bottom_z,
+                           const Eigen::Matrix3f& rotation)
 {
     Eigen::Affine3f pose = Eigen::Affine3f::Identity();
-    pose.linear() = screwRotation(yaw_deg, pitch_deg, roll_deg);
+    pose.linear() = rotation;
     float min_z = 0.0f;
     float max_z = 0.0f;
-    rotatedZRange(model, pose.linear(), min_z, max_z);
+    rotatedZRange(model, rotation, min_z, max_z);
     pose.translation() = Eigen::Vector3f(x, y, bottom_z - min_z);
     return pose;
 }
 
-std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
+// 中心高度和 Z 轴方向互相依赖，迭代到螺丝落在 bottom_z 上，同时 Z 轴指向 aim。
+Eigen::Affine3f poseAiming(const ct::Cloud& model, float x, float y, float bottom_z, float yaw_deg,
+                           const Eigen::Vector3f& aim, float& lean_deg)
+{
+    Eigen::Affine3f pose = Eigen::Affine3f::Identity();
+    pose.translation() = Eigen::Vector3f(x, y, bottom_z + 8.0f);
+    for (int i = 0; i < 6; ++i) {
+        const Eigen::Matrix3f rotation = rotationAimingZ(yaw_deg, pose.translation(), aim);
+        pose = poseSeated(model, x, y, bottom_z, rotation);
+    }
+    const Eigen::Matrix3f rotation = rotationAimingZ(yaw_deg, pose.translation(), aim);
+    pose.linear() = rotation;
+    lean_deg = leanDegrees(pose.linear().col(2));
+    return pose;
+}
+
+std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model, const Eigen::Vector3f& aim)
 {
     const Bounds bounds = boundsOf(model);
     const float length = std::max(bounds.max_pt.x() - bounds.min_pt.x(), 1.0f);
     // 坐标按生成螺丝约 46 mm 的长度标定，换一根模板时按长度等比放大。
     const float scale = length / 46.2f;
 
-    // 十六颗挤在一起，相邻螺丝只留几毫米。四颗被压住的位姿各不相同：
+    // 十六颗挤在一起，相邻螺丝只留几毫米。四对的水平关系各不相同：
     // 沿轴线错开、侧向错开、交叉大约三十度、掉头后再侧移。
+    // 俯仰不手写，每颗螺丝的 Z 轴指向 aim，倾斜由 A 的高度决定。
     struct Loose
     {
         float x;
         float y;
         float yaw;
-        float pitch;
-        float roll;
         bool covered;
         float upper_dx;
         float upper_dy;
         float upper_yaw;
-        float upper_pitch;
-        float upper_roll;
     };
     const Loose screws[] = {
-        {-6.0f, 8.0f, 4.0f, 1.0f, -4.0f, true, 17.0f, 1.2f, 11.0f, 12.0f, -16.0f},
-        {12.0f, 44.0f, -74.0f, 8.0f, 15.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {-56.0f, 20.0f, 114.0f, -7.0f, -18.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {26.0f, -34.0f, 98.0f, -15.0f, 9.0f, true, -5.0f, 1.0f, 108.0f, 4.0f, -14.0f},
-        {48.0f, 8.0f, 55.0f, 6.0f, 11.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {-34.0f, 56.0f, -146.0f, 14.0f, -23.0f, true, -1.5f, 2.0f, -112.0f, -4.0f, 12.0f},
-        {-16.0f, -46.0f, -102.0f, -10.0f, 4.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {70.0f, 6.0f, 70.0f, 9.0f, -13.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {-70.0f, -24.0f, 48.0f, -5.0f, 19.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {54.0f, 58.0f, 158.0f, 11.0f, -8.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
-        {86.0f, -46.0f, 174.0f, -2.0f, 26.0f, true, -4.0f, 5.0f, -8.0f, 13.0f, -5.0f},
-        {-52.0f, -48.0f, 22.0f, 3.0f, -21.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {-6.0f, 8.0f, 4.0f, true, 17.0f, 1.2f, 11.0f},
+        {12.0f, 44.0f, -74.0f, false, 0.0f, 0.0f, 0.0f},
+        {-56.0f, 20.0f, 114.0f, false, 0.0f, 0.0f, 0.0f},
+        {26.0f, -34.0f, 98.0f, true, -5.0f, 1.0f, 108.0f},
+        {48.0f, 8.0f, 55.0f, false, 0.0f, 0.0f, 0.0f},
+        {-34.0f, 56.0f, -146.0f, true, -1.5f, 2.0f, -112.0f},
+        {-16.0f, -46.0f, -102.0f, false, 0.0f, 0.0f, 0.0f},
+        {70.0f, 6.0f, 70.0f, false, 0.0f, 0.0f, 0.0f},
+        {-70.0f, -24.0f, 48.0f, false, 0.0f, 0.0f, 0.0f},
+        {54.0f, 58.0f, 158.0f, false, 0.0f, 0.0f, 0.0f},
+        {86.0f, -46.0f, 174.0f, true, -4.0f, 5.0f, -8.0f},
+        {-52.0f, -48.0f, 22.0f, false, 0.0f, 0.0f, 0.0f},
     };
 
     std::vector<ScrewPlacement> placements;
@@ -601,12 +641,9 @@ std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
         ScrewPlacement lower;
         lower.name = "L" + std::to_string(lower_index++);
         lower.yaw_deg = screw.yaw;
-        lower.pitch_deg = screw.pitch;
-        lower.roll_deg = screw.roll;
         lower.upper = false;
         lower.covered = screw.covered;
-        lower.pose = poseWithBottom(model, screw.x * scale, screw.y * scale, 0.0f,
-                                    screw.yaw, screw.pitch, screw.roll);
+        lower.pose = poseAiming(model, screw.x * scale, screw.y * scale, 0.0f, screw.yaw, aim, lower.lean_deg);
         placements.push_back(std::move(lower));
     }
     int upper_index = 1;
@@ -622,18 +659,49 @@ std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
         ScrewPlacement upper;
         upper.name = "U" + std::to_string(upper_index++);
         upper.yaw_deg = screw.upper_yaw;
-        upper.pitch_deg = screw.upper_pitch;
-        upper.roll_deg = screw.upper_roll;
         upper.upper = true;
         upper.covered = false;
-        upper.pose = poseWithBottom(model,
-                                    (screw.x + screw.upper_dx) * scale,
-                                    (screw.y + screw.upper_dy) * scale,
-                                    contact_z,
-                                    screw.upper_yaw, screw.upper_pitch, screw.upper_roll);
+        upper.pose = poseAiming(model,
+                                (screw.x + screw.upper_dx) * scale,
+                                (screw.y + screw.upper_dy) * scale,
+                                contact_z,
+                                screw.upper_yaw,
+                                aim,
+                                upper.lean_deg);
         placements.push_back(std::move(upper));
     }
     return placements;
+}
+
+struct StackScene
+{
+    std::vector<ScrewPlacement> placements;
+    ct::Cloud::Ptr box;
+    Eigen::Affine3f frame_a = Eigen::Affine3f::Identity();
+    float aim_height = 200.0f;
+};
+
+ct::Cloud::Ptr makeBox(const ct::Cloud& model, const std::vector<ScrewPlacement>& placements);
+
+// A 放在盒子包围盒中心的正上方 aim_height 处，Z 轴朝上。螺丝摆好后盒子会变，迭代到两者一致。
+StackScene placeScrews(const ct::Cloud& model, float aim_height)
+{
+    Eigen::Vector3f aim(0.0f, 0.0f, aim_height);
+    StackScene scene;
+    scene.aim_height = aim_height;
+    for (int i = 0; i < 5; ++i) {
+        scene.placements = layoutScrews(model, aim);
+        scene.box = makeBox(model, scene.placements);
+        const Bounds box_bounds = boundsOf(*scene.box);
+        const Eigen::Vector3f box_center = 0.5f * (box_bounds.min_pt + box_bounds.max_pt);
+        const Eigen::Vector3f next = box_center + Eigen::Vector3f(0.0f, 0.0f, aim_height);
+        scene.frame_a = Eigen::Affine3f::Identity();
+        scene.frame_a.translation() = aim;
+        if ((next - aim).norm() < 0.25f && i > 0)
+            break;
+        aim = next;
+    }
+    return scene;
 }
 
 void appendTransformed(ct::Cloud& dest, const ct::Cloud& model, const Eigen::Affine3f& pose)
@@ -723,56 +791,85 @@ pcl::PointCloud<ct::PointXYZRGBN>::ConstPtr asPcl(const ct::Cloud::Ptr& cloud)
 }
 
 void addColoredCloud(pcl::visualization::PCLVisualizer& viewer, const ct::Cloud::Ptr& cloud,
-                     const std::string& id, int r, int g, int b, int point_size)
+                     const std::string& id, int r, int g, int b, int point_size, int viewport)
 {
     pcl::visualization::PointCloudColorHandlerCustom<ct::PointXYZRGBN> color(asPcl(cloud), r, g, b);
-    viewer.addPointCloud<ct::PointXYZRGBN>(asPcl(cloud), color, id);
-    viewer.setPointCloudRenderingProperties(pcl::visualization::PCL_VISUALIZER_POINT_SIZE, point_size, id);
+    viewer.addPointCloud<ct::PointXYZRGBN>(asPcl(cloud), color, id, viewport);
+    viewer.setPointCloudRenderingProperties(pcl::visualization::PCL_VISUALIZER_POINT_SIZE, point_size, id, viewport);
 }
 
 void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewPlacement>& placements,
-                 const ct::Cloud::Ptr& box, const std::filesystem::path& directory, bool show)
+                 const ct::Cloud::Ptr& box, const Eigen::Affine3f& frame_a, float aim_height,
+                 const std::filesystem::path& directory, bool show)
 {
     if (result.objects.empty())
         throw std::runtime_error("没有可显示的螺丝");
 
+    struct DrawnScrew
+    {
+        ct::Cloud::Ptr cloud;
+        int red = 0;
+        int green = 0;
+        int blue = 0;
+        std::string label;
+        Eigen::Affine3f pose = Eigen::Affine3f::Identity();
+    };
+    std::vector<DrawnScrew> drawn;
     auto merged = ct::Cloud::Ptr(new ct::Cloud(*box));
-    pcl::visualization::PCLVisualizer viewer("screw stack", true);
-    viewer.setWindowName("screw stack overlap");
-    viewer.setBackgroundColor(0.09, 0.11, 0.24);
-    viewer.setShowFPS(false);
-    viewer.setSize(1400, 900);
-    addColoredCloud(viewer, box, "box", 150, 152, 158, 2);
-
     Eigen::Vector3f min_pt = result.objects.front().center;
     Eigen::Vector3f max_pt = min_pt;
     for (size_t i = 0; i < result.objects.size(); ++i) {
         const auto& object = result.objects[i];
         if (!object.cloud || object.cloud->empty())
             continue;
+        DrawnScrew screw;
+        screw.cloud = ct::Cloud::Ptr(new ct::Cloud(*object.cloud));
         const bool covered = !object.kept;
-        const int red = covered ? 230 : 30;
-        const int green = covered ? 40 : 210;
-        const int blue = 40;
-        auto colored = ct::Cloud::Ptr(new ct::Cloud(*object.cloud));
-        paint(*colored, red, green, blue);
-        for (const auto& point : colored->points)
+        screw.red = covered ? 230 : 30;
+        screw.green = covered ? 40 : 210;
+        screw.blue = 40;
+        paint(*screw.cloud, screw.red, screw.green, screw.blue);
+        for (const auto& point : screw.cloud->points)
             merged->push_back(point);
-
-        const std::string id = "screw-" + std::to_string(i);
-        addColoredCloud(viewer, colored, id, red, green, blue, 4);
-
         std::ostringstream label;
-        label << std::fixed << std::setprecision(2) << placements[i].name << " " << object.overlap_ratio;
-        pcl::PointXYZ text_point;
-        text_point.x = object.center.x();
-        text_point.y = object.center.y() + 8.0f;
-        text_point.z = object.center.z() + 14.0f;
-        const std::string text_id = id + "-label";
-        viewer.addText3D(label.str(), text_point, 4.0, red / 255.0, green / 255.0, blue / 255.0, text_id);
-
+        label << std::fixed << std::setprecision(2) << placements[i].name << " " << object.overlap_ratio
+              << "  " << std::setprecision(0) << placements[i].lean_deg << "deg";
+        screw.label = label.str();
+        screw.pose = placements[i].pose;
+        drawn.push_back(std::move(screw));
         min_pt = min_pt.cwiseMin(object.center);
         max_pt = max_pt.cwiseMax(object.center);
+    }
+
+    pcl::visualization::PCLVisualizer viewer("screw stack", true);
+    viewer.setWindowName("screw stack overlap");
+    viewer.setShowFPS(false);
+    viewer.setSize(1400, 900);
+    viewer.setBackgroundColor(0.09, 0.11, 0.24);
+    addColoredCloud(viewer, box, "box", 150, 152, 158, 2, 0);
+    for (size_t i = 0; i < drawn.size(); ++i) {
+        const DrawnScrew& screw = drawn[i];
+        const std::string id = "screw-" + std::to_string(i);
+        addColoredCloud(viewer, screw.cloud, id, screw.red, screw.green, screw.blue, 4, 0);
+        viewer.addCoordinateSystem(22.0, screw.pose, id + "-pose");
+        const Eigen::Vector3f origin = screw.pose.translation();
+        pcl::PointXYZ from;
+        pcl::PointXYZ to;
+        from.x = origin.x();
+        from.y = origin.y();
+        from.z = origin.z();
+        to.x = frame_a.translation().x();
+        to.y = frame_a.translation().y();
+        to.z = frame_a.translation().z();
+        viewer.addLine(from, to, 0.35, 0.62, 0.95, id + "-aim");
+        const Eigen::Vector3f text_at = origin + screw.pose.linear().col(1) * 14.0f
+                                        + Eigen::Vector3f(0.0f, 0.0f, 10.0f);
+        pcl::PointXYZ text_point;
+        text_point.x = text_at.x();
+        text_point.y = text_at.y();
+        text_point.z = text_at.z();
+        viewer.addText3D(screw.label, text_point, 3.4,
+                         screw.red / 255.0, screw.green / 255.0, screw.blue / 255.0, id + "-label");
     }
     finishCloud(*merged);
     saveBinaryPly(directory / "screw_stack_colored.ply", *merged);
@@ -786,24 +883,52 @@ void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewP
                                        pcl::visualization::PCL_VISUALIZER_REPRESENTATION_WIREFRAME,
                                        "box-wire");
     viewer.setShapeRenderingProperties(pcl::visualization::PCL_VISUALIZER_OPACITY, 0.45, "box-wire");
-    viewer.addCoordinateSystem(18.0, box_bounds.min_pt.x(), box_bounds.min_pt.y(), 0.0f, "axes");
-    viewer.addText("green = not covered", 16, 70, 18, 0.25, 0.95, 0.30, "legend-green");
-    viewer.addText("red = covered", 16, 42, 18, 0.95, 0.28, 0.22, "legend-red");
+    viewer.addCoordinateSystem(18.0, box_bounds.min_pt.x(), box_bounds.min_pt.y(), 0.0f, "world");
+    viewer.addCoordinateSystem(48.0, frame_a, "frame-A");
+    pcl::PointXYZ frame_a_origin;
+    frame_a_origin.x = frame_a.translation().x();
+    frame_a_origin.y = frame_a.translation().y();
+    frame_a_origin.z = frame_a.translation().z();
+    viewer.addSphere(frame_a_origin, 5.0, 0.95, 0.82, 0.20, "frame-A-origin");
+    pcl::PointXYZ frame_a_label = frame_a_origin;
+    frame_a_label.z += 52.0f;
+    std::ostringstream frame_a_text;
+    frame_a_text << std::fixed << std::setprecision(0) << "A +" << aim_height << "mm";
+    viewer.addText3D(frame_a_text.str(), frame_a_label, 8.0, 0.95, 0.82, 0.25, "frame-A-label");
+    viewer.addText("green = not covered", 16, 70, 16, 0.25, 0.95, 0.30, "legend-green");
+    viewer.addText("red = covered", 16, 46, 16, 0.95, 0.28, 0.22, "legend-red");
+    viewer.addText("RGB axes = pose, Z toward A", 16, 22, 16, 0.75, 0.82, 0.95, "legend-axes");
 
-    const Eigen::Vector3f look = 0.5f * (min_pt + max_pt);
-    const float span = std::max(40.0f, (max_pt - min_pt).norm());
-    const double camera_x = look.x() + span * 0.35;
-    const double camera_y = look.y() - span * 0.95;
-    const double camera_z = look.z() + span * 1.15;
-    viewer.setCameraPosition(camera_x, camera_y, camera_z, look.x(), look.y(), look.z(), 0.0, 0.0, 1.0);
+    const Eigen::Vector3f pile = 0.5f * (min_pt + max_pt);
+    const Eigen::Vector3f aim_point = frame_a.translation();
+    const float top = aim_point.z() + 70.0f;
+    const float bottom = -30.0f;
+    const Eigen::Vector3f wide_look(pile.x(), pile.y(), 0.5f * (bottom + top));
+    const float half_height = 0.5f * (top - bottom);
+    const float wide_distance = half_height / std::tan(13.0f * kPi / 180.0f);
+    const float span = std::max(50.0f, (max_pt - min_pt).norm());
+    auto placeCamera = [&](double cx, double cy, double cz, const Eigen::Vector3f& look) {
+        viewer.setCameraPosition(cx, cy, cz, look.x(), look.y(), look.z(), 0.0, 0.0, 1.0);
+    };
+    const double wide_x = wide_look.x() + wide_distance * 0.35;
+    const double wide_y = wide_look.y() - wide_distance;
+    const double wide_z = wide_look.z();
+    placeCamera(wide_x, wide_y, wide_z, wide_look);
+    viewer.setCameraClipDistances(0.5, 8000.0);
     viewer.spinOnce(30, true);
-    viewer.setCameraPosition(camera_x, camera_y, camera_z, look.x(), look.y(), look.z(), 0.0, 0.0, 1.0);
-    viewer.setCameraClipDistances(0.5, 4000.0);
+    placeCamera(wide_x, wide_y, wide_z, wide_look);
     viewer.spinOnce(40, true);
 
     const std::filesystem::path screenshot = directory / "screw_stack.png";
     viewer.saveScreenshot(screenshot.string());
+    const std::filesystem::path pose_shot = directory / "screw_stack_poses.png";
+    placeCamera(pile.x() + span * 0.42, pile.y() - span * 1.05, pile.z() + span * 0.78, pile);
+    viewer.spinOnce(20, true);
+    placeCamera(pile.x() + span * 0.42, pile.y() - span * 1.05, pile.z() + span * 0.78, pile);
+    viewer.spinOnce(30, true);
+    viewer.saveScreenshot(pose_shot.string());
     std::cout << "VTK 截图 " << screenshot << "\n";
+    std::cout << "位姿特写 " << pose_shot << "\n";
     std::cout << "着色 PLY " << (directory / "screw_stack_colored.ply") << "\n";
 
     if (show) {
@@ -816,10 +941,11 @@ void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewP
 void printUsage()
 {
     std::cout
-        << "用法: screw_stack_example [screw.ply] [--show] [--keep-origin] [--out 目录]\n"
+        << "用法: screw_stack_example [screw.ply] [--show] [--keep-origin] [--out 目录] [--aim-height 毫米]\n"
         << "  不传 ply 时生成一颗毫米单位的圆柱头螺丝。\n"
         << "  --show         打开 PCL VTK 窗口并可旋转。\n"
-        << "  --keep-origin  不把模板对齐到 X 轴、不把包围盒中心移到原点。\n";
+        << "  --keep-origin  不把模板对齐到 X 轴、不把包围盒中心移到原点。\n"
+        << "  --aim-height   坐标系 A 在盒子中心上方的高度，默认 200。螺丝 Z 轴指向 A，倾斜随高度变化。\n";
 }
 
 } // namespace
@@ -831,6 +957,7 @@ int main(int argc, char** argv)
         std::filesystem::path output = std::getenv("SCREW_VIS_DIR") ? std::getenv("SCREW_VIS_DIR") : "screw-vis";
         bool show = false;
         bool keep_origin = false;
+        float aim_height = 200.0f;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--help" || arg == "-h") {
@@ -845,6 +972,12 @@ int main(int argc, char** argv)
                 if (i + 1 >= argc)
                     throw std::runtime_error("--out 需要目录");
                 output = argv[++i];
+            } else if (arg == "--aim-height") {
+                if (i + 1 >= argc)
+                    throw std::runtime_error("--aim-height 需要高度，单位毫米");
+                aim_height = std::stof(argv[++i]);
+                if (!(aim_height > 1.0f))
+                    throw std::runtime_error("--aim-height 必须大于 1 mm");
             } else if (!arg.empty() && arg[0] != '-') {
                 model_path = arg;
             } else {
@@ -877,25 +1010,58 @@ int main(int argc, char** argv)
                   << "] mm\n";
         expect(model_length > 5.0f, "模板最长边过短。示例按毫米放置；若点云以米存储，请先乘 1000");
 
-        const std::vector<ScrewPlacement> placements = layoutScrews(*model);
+        const StackScene stack = placeScrews(*model, aim_height);
+        const std::vector<ScrewPlacement>& placements = stack.placements;
+        const ct::Cloud::Ptr box = stack.box;
+        const Eigen::Vector3f aim = stack.frame_a.translation();
         expect(placements.size() == 16, "盒子里应放十六颗螺丝");
-        const ct::Cloud::Ptr box = makeBox(*model, placements);
         const ct::Cloud::Ptr scene = makeScene(*model, placements, *box);
+
+        const Bounds box_bounds = boundsOf(*box);
+        const Eigen::Vector3f box_center = 0.5f * (box_bounds.min_pt + box_bounds.max_pt);
+        expect((aim - (box_center + Eigen::Vector3f(0.0f, 0.0f, aim_height))).norm() < 1.0f,
+               "坐标系 A 应在盒子中心正上方");
 
         std::vector<Eigen::Affine3f> poses;
         poses.reserve(placements.size());
-        std::cout << "已知位姿（平移是螺丝中心，yaw 绕世界 Z）\n";
+        float nearest_lean = 1.0e6f;
+        float farthest_lean = -1.0f;
+        float nearest_radius = 1.0e6f;
+        float farthest_radius = -1.0f;
+        Eigen::Vector3f farthest_origin = Eigen::Vector3f::Zero();
+        std::cout << std::fixed << std::setprecision(2)
+                  << "坐标系 A  x=" << aim.x() << " y=" << aim.y() << " z=" << aim.z()
+                  << "  在盒子中心上方 " << aim_height << " mm，Z 朝上\n";
+        std::cout << "螺丝位姿（平移是中心，局部 Z 指向 A，lean 是 Z 轴偏离竖直的角度）\n";
         for (const auto& placement : placements) {
             poses.push_back(placement.pose);
             const Eigen::Vector3f origin = placement.pose.translation();
+            const Eigen::Vector3f z_axis = placement.pose.linear().col(2);
+            const Eigen::Vector3f to_aim = aim - origin;
+            const float align = z_axis.normalized().dot(to_aim.normalized());
+            expect(align > 0.999f, placement.name + " 的 Z 轴应指向坐标系 A");
+            const float radius = (origin - box_center).head<2>().norm();
+            if (radius < nearest_radius) {
+                nearest_radius = radius;
+                nearest_lean = placement.lean_deg;
+            }
+            if (radius > farthest_radius) {
+                farthest_radius = radius;
+                farthest_lean = placement.lean_deg;
+                farthest_origin = origin;
+            }
             std::cout << "  " << placement.name
                       << "  x=" << origin.x() << " y=" << origin.y() << " z=" << origin.z()
                       << " yaw=" << placement.yaw_deg
-                      << " pitch=" << placement.pitch_deg
-                      << " roll=" << placement.roll_deg
+                      << " lean=" << placement.lean_deg
                       << (placement.upper ? "  上层" : "  下层")
                       << (placement.covered ? "  期望压住" : "  期望未压住") << "\n";
         }
+        expect(farthest_lean > nearest_lean + 2.0f, "离盒子中心更远的螺丝应倾斜更大");
+        const Eigen::Vector3f higher_aim = box_center + Eigen::Vector3f(0.0f, 0.0f, aim_height * 2.0f);
+        const float lean_now = leanDegrees(aim - farthest_origin);
+        const float lean_higher = leanDegrees(higher_aim - farthest_origin);
+        expect(lean_higher < lean_now - 2.0f, "坐标系 A 升高后，螺丝 Z 轴倾斜应减小");
 
         ct::OverlapParameters parameters = ct::RemoveOverlappedObjects::presetLite(ct::LengthUnit::Millimeter);
         parameters.depth_axis = ct::DepthAxis::NegZ;
@@ -940,7 +1106,7 @@ int main(int argc, char** argv)
                    "靠近相机的第一颗应是上层螺丝");
         }
 
-        showWithVtk(result, placements, box, output, show);
+        showWithVtk(result, placements, box, stack.frame_a, aim_height, output, show);
         const auto screenshot_size = std::filesystem::file_size(output / "screw_stack.png");
         expect(screenshot_size > 1000, "VTK 截图没有写出有效图像");
 
