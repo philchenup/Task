@@ -1,6 +1,6 @@
 /**
  * @file screw_stack_example.cpp
- * @brief 把十六颗螺丝按已知位姿放进盒子，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
+ * @brief 把十六颗螺丝按散乱的已知位姿放进盒子，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
  *
  * 点云单位是毫米。螺丝轴沿 X，头部在 +X，与常见的 PLY 螺丝模板一致。
  * 盒子里 Z 朝上，相机在上方，所以使用 DepthAxis::NegZ：Z 更大的螺丝压住下面的螺丝。
@@ -512,82 +512,125 @@ struct ScrewPlacement
     std::string name;
     Eigen::Affine3f pose = Eigen::Affine3f::Identity();
     float yaw_deg = 0.0f;
+    float pitch_deg = 0.0f;
+    float roll_deg = 0.0f;
     bool upper = false;
     bool covered = false;
 };
 
-Eigen::Affine3f poseOnFloor(float x, float y, float z, float yaw_deg)
+Eigen::Matrix3f screwRotation(float yaw_deg, float pitch_deg, float roll_deg)
+{
+    const float rad = kPi / 180.0f;
+    return (Eigen::AngleAxisf(yaw_deg * rad, Eigen::Vector3f::UnitZ())
+            * Eigen::AngleAxisf(pitch_deg * rad, Eigen::Vector3f::UnitY())
+            * Eigen::AngleAxisf(roll_deg * rad, Eigen::Vector3f::UnitX()))
+        .toRotationMatrix();
+}
+
+void rotatedZRange(const ct::Cloud& model, const Eigen::Matrix3f& rotation, float& min_z, float& max_z)
+{
+    min_z = 0.0f;
+    max_z = 0.0f;
+    bool any = false;
+    for (const auto& point : model.points) {
+        const float z = (rotation * Eigen::Vector3f(point.x, point.y, point.z)).z();
+        if (!any) {
+            min_z = max_z = z;
+            any = true;
+        } else {
+            min_z = std::min(min_z, z);
+            max_z = std::max(max_z, z);
+        }
+    }
+}
+
+Eigen::Affine3f poseWithBottom(const ct::Cloud& model, float x, float y, float bottom_z,
+                               float yaw_deg, float pitch_deg, float roll_deg)
 {
     Eigen::Affine3f pose = Eigen::Affine3f::Identity();
-    const float yaw = yaw_deg * kPi / 180.0f;
-    pose.linear() = Eigen::AngleAxisf(yaw, Eigen::Vector3f::UnitZ()).toRotationMatrix();
-    pose.translation() = Eigen::Vector3f(x, y, z);
+    pose.linear() = screwRotation(yaw_deg, pitch_deg, roll_deg);
+    float min_z = 0.0f;
+    float max_z = 0.0f;
+    rotatedZRange(model, pose.linear(), min_z, max_z);
+    pose.translation() = Eigen::Vector3f(x, y, bottom_z - min_z);
     return pose;
 }
 
 std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
 {
     const Bounds bounds = boundsOf(model);
-    const float length = bounds.max_pt.x() - bounds.min_pt.x();
-    const float height = bounds.max_pt.z() - bounds.min_pt.z();
-    const float rest_z = -bounds.min_pt.z();
-    const float top_z = rest_z + height * 0.97f;
-    const float pitch_x = length * 1.32f;
-    const float pitch_y = height * 2.50f;
+    const float length = std::max(bounds.max_pt.x() - bounds.min_pt.x(), 1.0f);
+    // 坐标按生成螺丝约 46 mm 的长度标定，换一根模板时按长度等比放大。
+    const float scale = length / 46.2f;
 
-    // 3 列 × 4 行贴在盒底，共 12 颗。其中 4 颗上面再放一颗已知位姿的上层螺丝，合计 16 颗。
-    // 列距、行距大于螺丝的投影尺寸，避免旁边的螺丝被算进压叠。
-    struct Floor
+    // 十二颗贴着盒底，朝向和位置故意错开。四颗上面再压一颗，位姿也错开，合计十六颗。
+    // 水平投影彼此留出空隙，只有标明压住的那四对会叠在一起。
+    struct Loose
     {
-        int col;
-        int row;
+        float x;
+        float y;
         float yaw;
+        float pitch;
+        float roll;
         bool covered;
-        float upper_yaw;
         float upper_dx;
         float upper_dy;
+        float upper_yaw;
+        float upper_pitch;
+        float upper_roll;
     };
-    const Floor floors[] = {
-        {0, 0, 0.0f, true, 12.0f, 2.0f, 0.5f},
-        {1, 0, -5.0f, false, 0.0f, 0.0f, 0.0f},
-        {2, 0, 4.0f, true, -10.0f, -1.5f, 0.4f},
-        {0, 1, 6.0f, false, 0.0f, 0.0f, 0.0f},
-        {1, 1, -3.0f, true, 8.0f, 1.2f, -0.6f},
-        {2, 1, 2.0f, false, 0.0f, 0.0f, 0.0f},
-        {0, 2, -6.0f, false, 0.0f, 0.0f, 0.0f},
-        {1, 2, 5.0f, false, 0.0f, 0.0f, 0.0f},
-        {2, 2, -2.0f, true, 11.0f, -1.8f, 0.7f},
-        {0, 3, 3.0f, false, 0.0f, 0.0f, 0.0f},
-        {1, 3, -4.0f, false, 0.0f, 0.0f, 0.0f},
-        {2, 3, 7.0f, false, 0.0f, 0.0f, 0.0f},
+    const Loose screws[] = {
+        {-24.0f, 24.0f, 33.0f, 7.0f, -14.0f, true, 4.0f, -3.0f, 54.0f, -4.0f, 12.0f},
+        {22.0f, 70.0f, -82.0f, -9.0f, 18.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {-74.0f, 46.0f, 112.0f, 6.0f, -22.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {32.0f, -52.0f, -51.0f, -5.0f, 11.0f, true, -3.0f, -2.0f, -28.0f, 6.0f, -10.0f},
+        {104.0f, -8.0f, 131.0f, 8.0f, -8.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {68.0f, 58.0f, 16.0f, 4.0f, 16.0f, true, 3.0f, 2.0f, 38.0f, -5.0f, 14.0f},
+        {-30.0f, -92.0f, -118.0f, -7.0f, 9.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {136.0f, 26.0f, 19.0f, 10.0f, -15.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {-50.0f, 96.0f, -47.0f, -4.0f, 21.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {-98.0f, -14.0f, 68.0f, 8.0f, -11.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {96.0f, -90.0f, -31.0f, -6.0f, 13.0f, true, 2.5f, 2.0f, -12.0f, 4.0f, -9.0f},
+        {-94.0f, -76.0f, 163.0f, 5.0f, -19.0f, false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f},
     };
 
     std::vector<ScrewPlacement> placements;
-    placements.reserve(std::size(floors) + 4);
+    placements.reserve(std::size(screws) + 4);
     int lower_index = 1;
-    for (const auto& floor : floors) {
+    for (const auto& screw : screws) {
         ScrewPlacement lower;
         lower.name = "L" + std::to_string(lower_index++);
-        lower.yaw_deg = floor.yaw;
+        lower.yaw_deg = screw.yaw;
+        lower.pitch_deg = screw.pitch;
+        lower.roll_deg = screw.roll;
         lower.upper = false;
-        lower.covered = floor.covered;
-        lower.pose = poseOnFloor(static_cast<float>(floor.col) * pitch_x,
-                                 static_cast<float>(floor.row) * pitch_y,
-                                 rest_z, floor.yaw);
+        lower.covered = screw.covered;
+        lower.pose = poseWithBottom(model, screw.x * scale, screw.y * scale, 0.0f,
+                                    screw.yaw, screw.pitch, screw.roll);
         placements.push_back(std::move(lower));
     }
     int upper_index = 1;
-    for (const auto& floor : floors) {
-        if (!floor.covered)
+    size_t lower_slot = 0;
+    for (const auto& screw : screws) {
+        const ScrewPlacement& lower = placements[lower_slot++];
+        if (!screw.covered)
             continue;
+        float lower_min_z = 0.0f;
+        float lower_max_z = 0.0f;
+        rotatedZRange(model, lower.pose.linear(), lower_min_z, lower_max_z);
+        const float contact_z = lower.pose.translation().z() + 0.42f * (lower_max_z - lower_min_z);
         ScrewPlacement upper;
         upper.name = "U" + std::to_string(upper_index++);
-        upper.yaw_deg = floor.upper_yaw;
+        upper.yaw_deg = screw.upper_yaw;
+        upper.pitch_deg = screw.upper_pitch;
+        upper.roll_deg = screw.upper_roll;
         upper.upper = true;
         upper.covered = false;
-        upper.pose = poseOnFloor(static_cast<float>(floor.col) * pitch_x + floor.upper_dx,
-                                 static_cast<float>(floor.row) * pitch_y + floor.upper_dy,
-                                 top_z, floor.upper_yaw);
+        upper.pose = poseWithBottom(model,
+                                    (screw.x + screw.upper_dx) * scale,
+                                    (screw.y + screw.upper_dy) * scale,
+                                    contact_z,
+                                    screw.upper_yaw, screw.upper_pitch, screw.upper_roll);
         placements.push_back(std::move(upper));
     }
     return placements;
@@ -848,6 +891,8 @@ int main(int argc, char** argv)
             std::cout << "  " << placement.name
                       << "  x=" << origin.x() << " y=" << origin.y() << " z=" << origin.z()
                       << " yaw=" << placement.yaw_deg
+                      << " pitch=" << placement.pitch_deg
+                      << " roll=" << placement.roll_deg
                       << (placement.upper ? "  上层" : "  下层")
                       << (placement.covered ? "  期望压住" : "  期望未压住") << "\n";
         }
