@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fit_plane_circles as fpc
+
+try:
+    import open3d  # noqa: F401
+
+    HAS_OPEN3D = True
+except ImportError:
+    HAS_OPEN3D = False
 
 
 def brute_min_circle(points: np.ndarray) -> tuple[np.ndarray, float]:
@@ -250,6 +258,8 @@ class EndToEndTests(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertEqual(len(payload["clusters"]), 2)
             self.assertAlmostEqual(payload["clusters"][1]["circle"]["diameter"], 5.0, delta=1e-5)
+            self.assertNotIn("points", payload["clusters"][0])
+            self.assertNotIn("inlier_mask", payload["clusters"][0])
 
     def test_cli_rejects_a_non_ply_file(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -264,6 +274,88 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("外接圆直径", report)
         self.assertIn("簇 1", report)
         self.assertIn("簇 2", report)
+
+
+class VisualizationTests(unittest.TestCase):
+    def analysis(self):
+        points = EndToEndTests().build_cloud()
+        return fpc.analyze_points(points, distance=0.01, iterations=80, seed=0)
+
+    def test_circle_band_lies_on_the_plane(self):
+        analysis = self.analysis()
+        cluster = analysis.clusters[0]
+        width = cluster.radius * 0.02
+        vertices, triangles = fpc.circle_band_mesh_data(
+            cluster.center, cluster.normal, cluster.radius, width, segments=32
+        )
+        self.assertEqual(triangles.shape, (64, 3))
+        distance = np.abs(vertices @ cluster.normal + cluster.d)
+        self.assertLess(float(distance.max()), 1e-8)
+        radial = np.linalg.norm(vertices - cluster.center, axis=1)
+        self.assertTrue(np.allclose(np.abs(radial - cluster.radius), width / 2, atol=1e-8))
+
+    def test_spokes_are_diameters_on_the_plane(self):
+        analysis = self.analysis()
+        cluster = analysis.clusters[1]
+        points, lines = fpc.plane_spoke_segments(cluster.center, cluster.normal, cluster.radius, spokes=4)
+        self.assertEqual(len(lines), 4)
+        for start, end in lines:
+            length = np.linalg.norm(points[end] - points[start])
+            self.assertAlmostEqual(length, cluster.diameter, delta=1e-8)
+            midpoint = (points[start] + points[end]) / 2
+            self.assertTrue(np.allclose(midpoint, cluster.center, atol=1e-8))
+            self.assertAlmostEqual(abs(float(points[start] @ cluster.normal + cluster.d)), 0.0, delta=1e-8)
+
+    def test_view_pose_is_orthonormal(self):
+        lookat, front, up = fpc._view_pose(self.analysis())
+        self.assertEqual(lookat.shape, (3,))
+        self.assertAlmostEqual(float(np.linalg.norm(front)), 1.0, delta=1e-8)
+        self.assertAlmostEqual(float(np.linalg.norm(up)), 1.0, delta=1e-8)
+        self.assertAlmostEqual(abs(float(front @ up)), 0.0, delta=1e-8)
+
+    @unittest.skipUnless(HAS_OPEN3D, "需要 Open3D")
+    def test_geometries_keep_cluster_colors_and_hide_arrays_from_json(self):
+        analysis = self.analysis()
+        self.assertEqual(len(analysis.clusters[0].points), analysis.clusters[0].point_count)
+        self.assertEqual(int(analysis.clusters[0].inlier_mask.sum()), analysis.clusters[0].inlier_count)
+        geometries = fpc.result_geometries(analysis)
+        self.assertGreaterEqual(len(geometries), 8)
+        clouds = [item for item in geometries if type(item).__name__ == "PointCloud"]
+        self.assertEqual(len(clouds), 2)
+        self.assertFalse(np.allclose(np.asarray(clouds[0].colors)[0], np.asarray(clouds[1].colors)[0]))
+
+    @unittest.skipUnless(HAS_OPEN3D and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")), "需要 Open3D 和图形界面")
+    def test_save_view_writes_a_picture(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        analysis = self.analysis()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "view.png"
+            fpc.save_result_view(analysis, path, width=640, height=480)
+            image = np.asarray(__import__("open3d").io.read_image(str(path)))
+            self.assertEqual(image.shape[:2], (480, 640))
+            self.assertGreater(float(image.std()), 8.0)
+
+            ply = Path(folder) / "cloud.ply"
+            cli_png = Path(folder) / "cli.png"
+            _write_ascii(ply, EndToEndTests().build_cloud())
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                code = fpc.main(
+                    [
+                        str(ply),
+                        "--distance",
+                        "0.01",
+                        "--iterations",
+                        "40",
+                        "--save-view",
+                        str(cli_png),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("已保存视图", stdout.getvalue())
+            self.assertGreater(cli_png.stat().st_size, 1000)
 
 
 def _write_ascii(path: Path, points: np.ndarray, property_order=("x", "y", "z"), crlf=False) -> None:
