@@ -1,12 +1,12 @@
 /**
  * @file screw_stack_example.cpp
- * @brief 先按固定位姿把十六颗螺丝摆进盒子，再放坐标系 A，然后只把每颗螺丝的 Z 轴转向 A。
+ * @brief 先按固定位姿把十六颗螺丝摆进盒子，再放坐标系 A，然后只绕螺杆 X 轴转动，让 Z 轴倾向 A。
  *
  * 点云单位是毫米。螺丝轴沿 X，头部在 +X，与常见的 PLY 螺丝模板一致。
  * 盒子里 Z 朝上，相机在上方，所以使用 DepthAxis::NegZ：Z 更大的螺丝压住下面的螺丝。
- * 螺丝的平移和初始朝向不由 A 反算。场景先摆好，A 出现在这个场景的盒心正上方，
- * 默认 200 mm。然后只旋转已有位姿，使局部 Z 轴朝向 A，螺丝中心保持不动。
- * A 升高时，这个转角变小。未压住的螺丝涂成绿色，压住的螺丝涂成红色，盒子是灰色。
+ * 螺丝整体不动：中心不动，螺杆方向不动。坐标系 A 出现在固定场景的盒心正上方，默认 200 mm。
+ * 抓取角只绕局部 X 轴旋转，使局部 Z 在垂直于螺杆的平面里尽量朝向 A。
+ * A 的高度变了，这个绕 X 的转角就变。未压住的螺丝涂成绿色，压住的螺丝涂成红色，盒子是灰色。
  *
  * 不传 PLY 时，程序生成一颗近似 M8×40 的圆柱头螺丝，写成二进制 PLY 再读回来。
  * 传入自己的螺丝 PLY 时，用该文件当模板。读入后默认把最长轴转到 X、头部转到 +X，
@@ -515,8 +515,9 @@ struct ScrewPlacement
     std::string name;
     Eigen::Affine3f pose = Eigen::Affine3f::Identity();
     Eigen::Vector3f fixed_origin = Eigen::Vector3f::Zero();
+    Eigen::Matrix3f fixed_rotation = Eigen::Matrix3f::Identity();
     float yaw_deg = 0.0f;
-    float lean_deg = 0.0f;
+    float roll_deg = 0.0f;
     bool upper = false;
     bool covered = false;
 };
@@ -528,12 +529,6 @@ Eigen::Matrix3f screwRotation(float yaw_deg, float pitch_deg, float roll_deg)
             * Eigen::AngleAxisf(pitch_deg * rad, Eigen::Vector3f::UnitY())
             * Eigen::AngleAxisf(roll_deg * rad, Eigen::Vector3f::UnitX()))
         .toRotationMatrix();
-}
-
-float leanDegrees(const Eigen::Vector3f& z_axis)
-{
-    const float cosine = std::clamp(z_axis.normalized().dot(Eigen::Vector3f::UnitZ()), -1.0f, 1.0f);
-    return std::acos(cosine) * 180.0f / kPi;
 }
 
 void rotatedZRange(const ct::Cloud& model, const Eigen::Matrix3f& rotation, float& min_z, float& max_z)
@@ -565,31 +560,25 @@ Eigen::Affine3f poseSeated(const ct::Cloud& model, float x, float y, float botto
     return pose;
 }
 
-// 在已经固定的位姿上，只把局部 Z 轴转到朝向 aim。平移不动，绕新 Z 轴的扭转保持原位姿。
-Eigen::Affine3f turnZToward(const Eigen::Affine3f& pose, const Eigen::Vector3f& aim)
+// 螺丝整体不动。只绕局部 X（螺杆）旋转，让局部 Z 在垂直于螺杆的平面里尽量朝向 aim。
+// roll_deg 是这次绕 X 转过的角度，单位度。A 沿螺杆方向时，绕 X 改变不了朝向，转角为 0。
+Eigen::Affine3f rollAroundXToward(const Eigen::Affine3f& pose, const Eigen::Vector3f& aim, float& roll_deg)
 {
     const Eigen::Vector3f origin = pose.translation();
-    Eigen::Vector3f z_axis = pose.linear().col(2);
-    Eigen::Vector3f target = aim - origin;
-    if (z_axis.norm() < 1.0e-6f || target.norm() < 1.0e-3f)
+    const Eigen::Vector3f x_axis = pose.linear().col(0);
+    const Eigen::Vector3f y_axis = pose.linear().col(1);
+    const Eigen::Vector3f z_axis = pose.linear().col(2);
+    roll_deg = 0.0f;
+    const Eigen::Vector3f perp = (aim - origin) - (aim - origin).dot(x_axis) * x_axis;
+    if (perp.norm() < 1.0e-3f || x_axis.norm() < 1.0e-6f)
         return pose;
-    z_axis.normalize();
-    target.normalize();
 
-    const float cosine = std::clamp(z_axis.dot(target), -1.0f, 1.0f);
-    Eigen::Vector3f axis = z_axis.cross(target);
-    if (axis.squaredNorm() < 1.0e-8f) {
-        if (cosine > 0.0f)
-            return pose;
-        axis = std::abs(z_axis.z()) < 0.9f ? z_axis.cross(Eigen::Vector3f::UnitZ())
-                                           : z_axis.cross(Eigen::Vector3f::UnitX());
-    }
-    axis.normalize();
-    const Eigen::Matrix3f swing = Eigen::AngleAxisf(std::acos(cosine), axis).toRotationMatrix();
-
+    const Eigen::Vector3f best_z = perp.normalized();
+    const float theta = std::atan2(-best_z.dot(y_axis), best_z.dot(z_axis));
     Eigen::Affine3f adjusted = pose;
-    adjusted.linear() = swing * pose.linear();
+    adjusted.linear() = Eigen::AngleAxisf(theta, x_axis.normalized()).toRotationMatrix() * pose.linear();
     adjusted.translation() = origin;
+    roll_deg = theta * 180.0f / kPi;
     return adjusted;
 }
 
@@ -682,7 +671,8 @@ struct StackScene
 
 ct::Cloud::Ptr makeBox(const ct::Cloud& model, const std::vector<ScrewPlacement>& placements);
 
-// 1. 按固定位姿摆好螺丝。2. 在这个场景的盒心正上方放坐标系 A。3. 只把每颗螺丝的 Z 轴转向 A。
+// 1. 按固定位姿摆好螺丝。2. 在这个场景的盒心正上方放坐标系 A。
+// 3. 只绕每颗螺丝自己的 X 轴旋转，让 Z 轴在该平面内倾向 A。中心和螺杆方向不动。
 StackScene placeScrews(const ct::Cloud& model, float aim_height)
 {
     StackScene scene;
@@ -696,16 +686,22 @@ StackScene placeScrews(const ct::Cloud& model, float aim_height)
 
     const Eigen::Vector3f aim = scene.frame_a.translation();
     for (auto& placement : scene.placements) {
-        const Eigen::Vector3f before = placement.pose.linear().col(2).normalized();
-        const Eigen::Vector3f toward = (aim - placement.fixed_origin).normalized();
-        const float before_align = before.dot(toward);
-        placement.pose = turnZToward(placement.pose, aim);
-        placement.lean_deg = leanDegrees(placement.pose.linear().col(2));
+        const Eigen::Vector3f x_before = placement.pose.linear().col(0);
+        placement.fixed_rotation = placement.pose.linear();
+        float roll_deg = 0.0f;
+        placement.pose = rollAroundXToward(placement.pose, aim, roll_deg);
+        placement.roll_deg = roll_deg;
+
+        const Eigen::Vector3f x_after = placement.pose.linear().col(0);
+        const Eigen::Vector3f z_after = placement.pose.linear().col(2);
         expect((placement.pose.translation() - placement.fixed_origin).norm() < 1.0e-4f,
-               placement.name + " 转向 A 时中心不应移动");
-        if (before_align < 0.98f) {
-            const float after_align = placement.pose.linear().col(2).normalized().dot(toward);
-            expect(after_align > before_align + 0.01f, placement.name + " 的 Z 轴应比固定位姿更朝向 A");
+               placement.name + " 绕 X 调整时中心不应移动");
+        expect(x_before.normalized().dot(x_after.normalized()) > 0.9999f,
+               placement.name + " 只能绕 X 轴转，螺杆方向应保持不变");
+        const Eigen::Vector3f perp = (aim - placement.fixed_origin) - (aim - placement.fixed_origin).dot(x_after) * x_after;
+        if (perp.norm() > 1.0f) {
+            expect(z_after.normalized().dot(perp.normalized()) > 0.999f,
+                   placement.name + " 的 Z 轴应在垂直于螺杆的平面内朝向 A");
         }
     }
     scene.box = makeBox(model, scene.placements);
@@ -841,7 +837,7 @@ void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewP
             merged->push_back(point);
         std::ostringstream label;
         label << std::fixed << std::setprecision(2) << placements[i].name << " " << object.overlap_ratio
-              << "  " << std::setprecision(0) << placements[i].lean_deg << "deg";
+              << "  x" << std::setprecision(0) << placements[i].roll_deg << "deg";
         screw.label = label.str();
         screw.pose = placements[i].pose;
         drawn.push_back(std::move(screw));
@@ -905,7 +901,7 @@ void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewP
     viewer.addText3D(frame_a_text.str(), frame_a_label, 8.0, 0.95, 0.82, 0.25, "frame-A-label");
     viewer.addText("green = not covered", 16, 70, 16, 0.25, 0.95, 0.30, "legend-green");
     viewer.addText("red = covered", 16, 46, 16, 0.95, 0.28, 0.22, "legend-red");
-    viewer.addText("RGB axes = pose, Z toward A", 16, 22, 16, 0.75, 0.82, 0.95, "legend-axes");
+    viewer.addText("roll around X only, Z toward A", 16, 22, 16, 0.75, 0.82, 0.95, "legend-axes");
 
     const Eigen::Vector3f pile = 0.5f * (min_pt + max_pt);
     const Eigen::Vector3f aim_point = frame_a.translation();
@@ -953,7 +949,7 @@ void printUsage()
         << "  不传 ply 时生成一颗毫米单位的圆柱头螺丝。\n"
         << "  --show         打开 PCL VTK 窗口并可旋转。\n"
         << "  --keep-origin  不把模板对齐到 X 轴、不把包围盒中心移到原点。\n"
-        << "  --aim-height   固定场景摆好后，坐标系 A 在盒心上方的高度，默认 200。只把已有位姿的 Z 轴转向 A。\n";
+        << "  --aim-height   固定场景摆好后，坐标系 A 在盒心上方的高度，默认 200。只绕螺丝 X 轴转，让 Z 轴倾向 A。\n";
 }
 
 } // namespace
@@ -1031,44 +1027,29 @@ int main(int argc, char** argv)
 
         std::vector<Eigen::Affine3f> poses;
         poses.reserve(placements.size());
-        float nearest_lean = 1.0e6f;
-        float farthest_lean = -1.0f;
-        float nearest_radius = 1.0e6f;
-        float farthest_radius = -1.0f;
-        Eigen::Vector3f farthest_origin = Eigen::Vector3f::Zero();
+        float largest_roll_change = 0.0f;
         std::cout << std::fixed << std::setprecision(2)
                   << "坐标系 A  x=" << aim.x() << " y=" << aim.y() << " z=" << aim.z()
                   << "  在盒子中心上方 " << aim_height << " mm，Z 朝上\n";
-        std::cout << "螺丝位姿（中心是固定场景里的位置，之后只把 Z 轴转向 A）\n";
+        std::cout << "螺丝位姿（中心和螺杆不动，roll 是绕 X 轴转向 A 的角度）\n";
+        const Eigen::Vector3f higher_aim = box_center + Eigen::Vector3f(0.0f, 0.0f, aim_height * 2.0f);
         for (const auto& placement : placements) {
             poses.push_back(placement.pose);
             const Eigen::Vector3f origin = placement.pose.translation();
-            const Eigen::Vector3f z_axis = placement.pose.linear().col(2);
-            const Eigen::Vector3f to_aim = aim - origin;
-            const float align = z_axis.normalized().dot(to_aim.normalized());
-            expect(align > 0.999f, placement.name + " 的 Z 轴应指向坐标系 A");
-            const float radius = (origin - box_center).head<2>().norm();
-            if (radius < nearest_radius) {
-                nearest_radius = radius;
-                nearest_lean = placement.lean_deg;
-            }
-            if (radius > farthest_radius) {
-                farthest_radius = radius;
-                farthest_lean = placement.lean_deg;
-                farthest_origin = origin;
-            }
+            Eigen::Affine3f fixed_pose = Eigen::Affine3f::Identity();
+            fixed_pose.linear() = placement.fixed_rotation;
+            fixed_pose.translation() = placement.fixed_origin;
+            float higher_roll = 0.0f;
+            rollAroundXToward(fixed_pose, higher_aim, higher_roll);
+            largest_roll_change = std::max(largest_roll_change, std::abs(higher_roll - placement.roll_deg));
             std::cout << "  " << placement.name
                       << "  x=" << origin.x() << " y=" << origin.y() << " z=" << origin.z()
                       << " yaw=" << placement.yaw_deg
-                      << " lean=" << placement.lean_deg
+                      << " roll=" << placement.roll_deg
                       << (placement.upper ? "  上层" : "  下层")
                       << (placement.covered ? "  期望压住" : "  期望未压住") << "\n";
         }
-        expect(farthest_lean > nearest_lean + 2.0f, "离盒子中心更远的螺丝应倾斜更大");
-        const Eigen::Vector3f higher_aim = box_center + Eigen::Vector3f(0.0f, 0.0f, aim_height * 2.0f);
-        const float lean_now = leanDegrees(aim - farthest_origin);
-        const float lean_higher = leanDegrees(higher_aim - farthest_origin);
-        expect(lean_higher < lean_now - 2.0f, "坐标系 A 升高后，螺丝 Z 轴倾斜应减小");
+        expect(largest_roll_change > 2.0f, "坐标系 A 升高后，绕 X 轴的抓取角应发生变化");
 
         ct::OverlapParameters parameters = ct::RemoveOverlappedObjects::presetLite(ct::LengthUnit::Millimeter);
         parameters.depth_axis = ct::DepthAxis::NegZ;
