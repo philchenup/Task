@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -874,11 +875,22 @@ def _import_open3d():
 
 
 def _ensure_runtime_dir() -> None:
+    """Linux 上若没有 XDG_RUNTIME_DIR，就在系统临时目录里准备一个。
+
+    Windows 不使用这个变量。以前写死的 /tmp/open3d-runtime 在 Windows 上会变成
+    \\tmp\\open3d-runtime，父目录不存在，mkdir 会报 WinError 3。
+    """
+    if os.name == "nt":
+        return
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and Path(runtime).is_dir():
         return
-    fallback = Path("/tmp/open3d-runtime")
-    fallback.mkdir(mode=0o700, exist_ok=True)
+    fallback = Path(tempfile.gettempdir()) / "open3d-runtime"
+    fallback.mkdir(parents=True, exist_ok=True)
+    try:
+        fallback.chmod(0o700)
+    except OSError:
+        pass
     os.environ["XDG_RUNTIME_DIR"] = str(fallback)
 
 

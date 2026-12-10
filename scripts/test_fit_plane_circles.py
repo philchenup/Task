@@ -313,6 +313,29 @@ class VisualizationTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(up)), 1.0, delta=1e-8)
         self.assertAlmostEqual(abs(float(front @ up)), 0.0, delta=1e-8)
 
+    def test_runtime_dir_stays_inside_the_system_temp_directory(self):
+        import tempfile
+
+        original_name = os.name
+        original = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ.pop("XDG_RUNTIME_DIR", None)
+        try:
+            os.name = "nt"
+            fpc._ensure_runtime_dir()
+            self.assertIsNone(os.environ.get("XDG_RUNTIME_DIR"))
+
+            os.name = "posix"
+            fpc._ensure_runtime_dir()
+            runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+            self.assertTrue(runtime.is_dir())
+            self.assertEqual(runtime.parent, Path(tempfile.gettempdir()))
+        finally:
+            os.name = original_name
+            if original is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = original
+
     @unittest.skipUnless(HAS_OPEN3D, "需要 Open3D")
     def test_geometries_keep_cluster_colors_and_hide_arrays_from_json(self):
         analysis = self.analysis()
