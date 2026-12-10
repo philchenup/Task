@@ -1,0 +1,885 @@
+/**
+ * @file screw_stack_example.cpp
+ * @brief 把多颗螺丝按已知位姿放进盒子，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
+ *
+ * 点云单位是毫米。螺丝轴沿 X，头部在 +X，与常见的 PLY 螺丝模板一致。
+ * 盒子里 Z 朝上，相机在上方，所以使用 DepthAxis::NegZ：Z 更大的螺丝压住下面的螺丝。
+ * 未压住的螺丝涂成绿色，压住的螺丝涂成红色，盒子是灰色。
+ *
+ * 不传 PLY 时，程序生成一颗近似 M8×40 的圆柱头螺丝，写成二进制 PLY 再读回来。
+ * 传入自己的螺丝 PLY 时，用该文件当模板。读入后默认把最长轴转到 X、头部转到 +X，
+ * 再把包围盒中心移到原点，这样位姿表示的是螺丝中心。模板原点已经是匹配原点时，
+ * 加上 --keep-origin。
+ *
+ *   cmake -S vision -B build -DCT_BASE_INCLUDE_DIR=<含有 base/cloud.h 的目录>
+ *   cmake --build build --target screw_stack_example
+ *   ./build/screw_stack_example
+ *   ./build/screw_stack_example /path/to/screw.ply --show
+ *
+ * --show 打开可旋转的 VTK 窗口，直到关掉窗口。不加 --show 时仍会用 VTK 渲染，
+ * 并把截图和着色 PLY 写到 screw-vis/（可用 --out 或 SCREW_VIS_DIR 修改）。
+ */
+
+#include "remove_overlapped_objects.h"
+
+#undef slots
+#undef signals
+#undef emit
+#undef foreach
+
+#include <pcl/visualization/pcl_visualizer.h>
+#include <pcl/visualization/point_cloud_color_handlers.h>
+
+#include <Eigen/Eigenvalues>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <iterator>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+int g_failures = 0;
+
+void expect(bool condition, const std::string& message)
+{
+    if (condition)
+        return;
+    std::cerr << "FAIL " << message << "\n";
+    ++g_failures;
+}
+
+constexpr float kPi = 3.14159265f;
+
+void finishCloud(ct::Cloud& cloud)
+{
+    cloud.width = static_cast<std::uint32_t>(cloud.points.size());
+    cloud.height = 1;
+    cloud.is_dense = true;
+}
+
+ct::PointXYZRGBN makePoint(float x, float y, float z, int r, int g, int b)
+{
+    ct::PointXYZRGBN point;
+    point.x = x;
+    point.y = y;
+    point.z = z;
+    point.normal_x = 0.0f;
+    point.normal_y = 0.0f;
+    point.normal_z = 1.0f;
+    point.curvature = 0.0f;
+    point.r = static_cast<std::uint8_t>(r);
+    point.g = static_cast<std::uint8_t>(g);
+    point.b = static_cast<std::uint8_t>(b);
+    point.a = 255;
+    return point;
+}
+
+float hashUnit(int seed)
+{
+    std::uint32_t value = static_cast<std::uint32_t>(seed) * 747796405u + 2891336453u;
+    value = (value ^ (value >> 16)) * 2246822519u;
+    return static_cast<int>(value & 2047u) / 1023.0f - 1.0f;
+}
+
+void addSample(ct::Cloud& cloud, float x, float y, float z, int seed)
+{
+    const float noise = 0.08f;
+    cloud.push_back(makePoint(x + noise * hashUnit(seed),
+                              y + noise * hashUnit(seed + 17),
+                              z + noise * hashUnit(seed + 29),
+                              220, 190, 40));
+}
+
+void addRevolution(ct::Cloud& cloud, float x0, float x1, float step,
+                   float (*radius_at)(float), int& seed)
+{
+    for (float x = x0; x <= x1 + 1.0e-3f; x += step) {
+        const float radius = radius_at(x);
+        const int count = std::max(8, static_cast<int>(std::ceil(2.0f * kPi * radius / step)));
+        for (int i = 0; i < count; ++i) {
+            const float theta = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(count);
+            addSample(cloud, x, radius * std::cos(theta), radius * std::sin(theta), seed++);
+        }
+    }
+}
+
+void addDisk(ct::Cloud& cloud, float x, float r0, float r1, float step, int& seed)
+{
+    for (float y = -r1; y <= r1 + 1.0e-3f; y += step) {
+        for (float z = -r1; z <= r1 + 1.0e-3f; z += step) {
+            const float radius = std::hypot(y, z);
+            if (radius + 1.0e-4f < r0 || radius > r1)
+                continue;
+            addSample(cloud, x, y, z, seed++);
+        }
+    }
+}
+
+float threadRadius(float x)
+{
+    constexpr float kPitch = 1.25f;
+    constexpr float kMinor = 3.35f;
+    constexpr float kMajor = 4.05f;
+    float phase = std::fmod(x + 1000.0f, kPitch) / kPitch;
+    if (phase < 0.0f)
+        phase += 1.0f;
+    const float triangle = phase < 0.5f ? phase * 2.0f : (1.0f - phase) * 2.0f;
+    return kMinor + (kMajor - kMinor) * triangle;
+}
+
+float tipRadius(float x)
+{
+    constexpr float kTip0 = -38.0f;
+    constexpr float kTip1 = -36.0f;
+    const float t = std::clamp((x - kTip0) / (kTip1 - kTip0), 0.0f, 1.0f);
+    return 0.4f + t * (threadRadius(kTip1) - 0.4f);
+}
+
+float headRadius(float /*x*/)
+{
+    return 6.5f;
+}
+
+ct::Cloud::Ptr makeCapScrew()
+{
+    auto cloud = ct::Cloud::Ptr(new ct::Cloud);
+    int seed = 1;
+    constexpr float kStep = 0.65f;
+    addRevolution(*cloud, -38.0f, -36.0f, kStep, tipRadius, seed);
+    addRevolution(*cloud, -36.0f, 0.0f, kStep, threadRadius, seed);
+    addRevolution(*cloud, 0.0f, 8.0f, kStep, headRadius, seed);
+    addDisk(*cloud, -38.0f, 0.0f, 0.45f, kStep, seed);
+    addDisk(*cloud, 0.0f, threadRadius(0.0f), 6.5f, kStep, seed);
+    addDisk(*cloud, 8.0f, 0.0f, 6.5f, kStep, seed);
+    finishCloud(*cloud);
+    cloud->setId("screw-template");
+    return cloud;
+}
+
+struct PlyProperty
+{
+    std::string name;
+    std::string type;
+    int size = 0;
+    int offset = 0;
+};
+
+struct PlyElement
+{
+    std::string name;
+    int count = 0;
+    std::vector<PlyProperty> properties;
+    int stride = 0;
+    bool has_list = false;
+};
+
+int plyTypeSize(const std::string& type)
+{
+    if (type == "char" || type == "uchar" || type == "int8" || type == "uint8")
+        return 1;
+    if (type == "short" || type == "ushort" || type == "int16" || type == "uint16")
+        return 2;
+    if (type == "int" || type == "uint" || type == "int32" || type == "uint32" ||
+        type == "float" || type == "float32")
+        return 4;
+    if (type == "double" || type == "float64")
+        return 8;
+    throw std::runtime_error("不支持的 PLY 属性类型: " + type);
+}
+
+std::string stripCarriage(std::string line)
+{
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    return line;
+}
+
+float readFloat(const unsigned char* data, bool big_endian)
+{
+    unsigned char bytes[4];
+    if (big_endian) {
+        bytes[0] = data[3];
+        bytes[1] = data[2];
+        bytes[2] = data[1];
+        bytes[3] = data[0];
+    } else {
+        std::memcpy(bytes, data, 4);
+    }
+    float value = 0.0f;
+    std::memcpy(&value, bytes, 4);
+    return value;
+}
+
+double readDouble(const unsigned char* data, bool big_endian)
+{
+    unsigned char bytes[8];
+    if (big_endian) {
+        for (int i = 0; i < 8; ++i)
+            bytes[i] = data[7 - i];
+    } else {
+        std::memcpy(bytes, data, 8);
+    }
+    double value = 0.0;
+    std::memcpy(&value, bytes, 8);
+    return value;
+}
+
+double readScalar(const unsigned char* data, const PlyProperty& property, bool big_endian)
+{
+    if (property.type == "float" || property.type == "float32")
+        return readFloat(data, big_endian);
+    if (property.type == "double" || property.type == "float64")
+        return readDouble(data, big_endian);
+    std::uint32_t value = 0;
+    if (!big_endian) {
+        for (int i = 0; i < property.size; ++i)
+            value |= static_cast<std::uint32_t>(data[i]) << (8 * i);
+    } else {
+        for (int i = 0; i < property.size; ++i)
+            value = (value << 8) | data[i];
+    }
+    return static_cast<double>(value);
+}
+
+int findProperty(const PlyElement& element, const std::string& name)
+{
+    for (size_t i = 0; i < element.properties.size(); ++i) {
+        if (element.properties[i].name == name)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int colorFromScalar(double value, const std::string& type)
+{
+    if (type == "float" || type == "float32" || type == "double" || type == "float64") {
+        if (value <= 1.0)
+            value *= 255.0;
+    }
+    return std::clamp(static_cast<int>(std::lround(value)), 0, 255);
+}
+
+ct::Cloud::Ptr loadPly(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("无法打开 PLY: " + path.string());
+
+    std::string magic;
+    std::getline(input, magic);
+    magic = stripCarriage(magic);
+    if (magic != "ply")
+        throw std::runtime_error("不是 PLY 文件: " + path.string());
+
+    std::string format;
+    std::vector<PlyElement> elements;
+    std::string line;
+    while (std::getline(input, line)) {
+        line = stripCarriage(line);
+        std::istringstream tokens(line);
+        std::string tag;
+        tokens >> tag;
+        if (tag == "end_header")
+            break;
+        if (tag == "format") {
+            tokens >> format;
+        } else if (tag == "element") {
+            PlyElement element;
+            tokens >> element.name >> element.count;
+            elements.push_back(std::move(element));
+        } else if (tag == "property") {
+            if (elements.empty())
+                throw std::runtime_error("PLY property 出现在 element 之前");
+            std::string type;
+            tokens >> type;
+            if (type == "list") {
+                elements.back().has_list = true;
+                continue;
+            }
+            PlyProperty property;
+            property.type = type;
+            tokens >> property.name;
+            property.size = plyTypeSize(type);
+            property.offset = elements.back().stride;
+            elements.back().stride += property.size;
+            elements.back().properties.push_back(std::move(property));
+        }
+    }
+
+    const bool ascii = format.rfind("ascii", 0) == 0;
+    const bool little = format.rfind("binary_little_endian", 0) == 0;
+    const bool big = format.rfind("binary_big_endian", 0) == 0;
+    if (!ascii && !little && !big)
+        throw std::runtime_error("无法识别的 PLY format: " + format);
+
+    PlyElement* vertex = nullptr;
+    for (auto& element : elements) {
+        if (element.name == "vertex") {
+            vertex = &element;
+            break;
+        }
+        if (element.has_list)
+            throw std::runtime_error("PLY 的 vertex 前面有 list 元素，无法跳过。请把顶点放在第一个 element");
+        if (ascii) {
+            double ignored = 0.0;
+            const int values = element.count * static_cast<int>(element.properties.size());
+            for (int n = 0; n < values; ++n) {
+                if (!(input >> ignored))
+                    throw std::runtime_error("跳过 PLY 元素时数据提前结束");
+            }
+        } else if (element.stride > 0 && element.count > 0) {
+            input.ignore(static_cast<std::streamsize>(element.stride) * element.count);
+        }
+    }
+    if (vertex != nullptr && vertex->has_list)
+        throw std::runtime_error("顶点上的 list 属性暂不支持");
+    if (vertex == nullptr)
+        throw std::runtime_error("PLY 里没有 vertex");
+    const int x_index = findProperty(*vertex, "x");
+    const int y_index = findProperty(*vertex, "y");
+    const int z_index = findProperty(*vertex, "z");
+    if (x_index < 0 || y_index < 0 || z_index < 0)
+        throw std::runtime_error("PLY 顶点缺少 x/y/z");
+    const int red_index = findProperty(*vertex, "red");
+    const int green_index = findProperty(*vertex, "green");
+    const int blue_index = findProperty(*vertex, "blue");
+
+    auto cloud = ct::Cloud::Ptr(new ct::Cloud);
+    cloud->points.reserve(static_cast<size_t>(std::max(0, vertex->count)));
+    std::vector<unsigned char> record(static_cast<size_t>(std::max(vertex->stride, 1)));
+    for (int i = 0; i < vertex->count; ++i) {
+        std::vector<double> values(vertex->properties.size(), 0.0);
+        if (ascii) {
+            for (size_t p = 0; p < vertex->properties.size(); ++p) {
+                if (!(input >> values[p]))
+                    throw std::runtime_error("PLY 顶点数据提前结束");
+            }
+        } else {
+            input.read(reinterpret_cast<char*>(record.data()), vertex->stride);
+            if (!input)
+                throw std::runtime_error("PLY 二进制顶点数据提前结束");
+            for (size_t p = 0; p < vertex->properties.size(); ++p) {
+                const auto& property = vertex->properties[p];
+                values[p] = readScalar(record.data() + property.offset, property, big);
+            }
+        }
+        int red = 200;
+        int green = 200;
+        int blue = 200;
+        if (red_index >= 0 && green_index >= 0 && blue_index >= 0) {
+            red = colorFromScalar(values[static_cast<size_t>(red_index)], vertex->properties[static_cast<size_t>(red_index)].type);
+            green = colorFromScalar(values[static_cast<size_t>(green_index)], vertex->properties[static_cast<size_t>(green_index)].type);
+            blue = colorFromScalar(values[static_cast<size_t>(blue_index)], vertex->properties[static_cast<size_t>(blue_index)].type);
+        }
+        cloud->push_back(makePoint(static_cast<float>(values[static_cast<size_t>(x_index)]),
+                                   static_cast<float>(values[static_cast<size_t>(y_index)]),
+                                   static_cast<float>(values[static_cast<size_t>(z_index)]),
+                                   red, green, blue));
+    }
+    if (cloud->empty())
+        throw std::runtime_error("PLY 没有顶点");
+    finishCloud(*cloud);
+    cloud->setId(QString::fromStdString(path.filename().string()));
+    return cloud;
+}
+
+void saveBinaryPly(const std::filesystem::path& path, const ct::Cloud& cloud)
+{
+    std::ofstream output(path, std::ios::binary);
+    if (!output)
+        throw std::runtime_error("无法写入 PLY: " + path.string());
+    output << "ply\nformat binary_little_endian 1.0\n";
+    output << "element vertex " << cloud.points.size() << "\n";
+    output << "property float x\nproperty float y\nproperty float z\n";
+    output << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
+    output << "end_header\n";
+    for (const auto& point : cloud.points) {
+        const float xyz[3] = {point.x, point.y, point.z};
+        const unsigned char rgb[3] = {point.r, point.g, point.b};
+        output.write(reinterpret_cast<const char*>(xyz), sizeof(xyz));
+        output.write(reinterpret_cast<const char*>(rgb), sizeof(rgb));
+    }
+}
+
+struct Bounds
+{
+    Eigen::Vector3f min_pt = Eigen::Vector3f::Zero();
+    Eigen::Vector3f max_pt = Eigen::Vector3f::Zero();
+};
+
+Bounds boundsOf(const ct::Cloud& cloud)
+{
+    Bounds bounds;
+    if (cloud.empty())
+        return bounds;
+    bounds.min_pt = Eigen::Vector3f(cloud.points[0].x, cloud.points[0].y, cloud.points[0].z);
+    bounds.max_pt = bounds.min_pt;
+    for (const auto& point : cloud.points) {
+        const Eigen::Vector3f value(point.x, point.y, point.z);
+        bounds.min_pt = bounds.min_pt.cwiseMin(value);
+        bounds.max_pt = bounds.max_pt.cwiseMax(value);
+    }
+    return bounds;
+}
+
+void alignScrewToX(ct::Cloud& cloud)
+{
+    if (cloud.size() < 3)
+        throw std::runtime_error("螺丝点太少，无法对齐");
+
+    Eigen::Vector3f mean = Eigen::Vector3f::Zero();
+    for (const auto& point : cloud.points)
+        mean += Eigen::Vector3f(point.x, point.y, point.z);
+    mean /= static_cast<float>(cloud.size());
+
+    Eigen::Matrix3f covariance = Eigen::Matrix3f::Zero();
+    for (const auto& point : cloud.points) {
+        const Eigen::Vector3f delta = Eigen::Vector3f(point.x, point.y, point.z) - mean;
+        covariance += delta * delta.transpose();
+    }
+    covariance /= static_cast<float>(cloud.size());
+
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver(covariance);
+    if (solver.info() != Eigen::Success)
+        throw std::runtime_error("螺丝主轴分解失败");
+    const Eigen::Vector3f major = solver.eigenvectors().col(2).normalized();
+    const Eigen::Vector3f middle = solver.eigenvectors().col(1).normalized();
+    Eigen::Vector3f minor = major.cross(middle);
+    if (minor.norm() < 1.0e-6f)
+        throw std::runtime_error("螺丝主轴退化");
+    minor.normalize();
+    Eigen::Matrix3f basis;
+    basis.col(0) = major;
+    basis.col(1) = minor.cross(major);
+    basis.col(2) = minor;
+    const Eigen::Matrix3f to_local = basis.transpose();
+    for (auto& point : cloud.points) {
+        const Eigen::Vector3f local = to_local * (Eigen::Vector3f(point.x, point.y, point.z) - mean);
+        point.x = local.x();
+        point.y = local.y();
+        point.z = local.z();
+    }
+
+    const Bounds bounds = boundsOf(cloud);
+    const float span = std::max(1.0e-3f, bounds.max_pt.x() - bounds.min_pt.x());
+    const float high = bounds.max_pt.x() - 0.15f * span;
+    const float low = bounds.min_pt.x() + 0.15f * span;
+    double positive_radius = 0.0;
+    double negative_radius = 0.0;
+    int positive_count = 0;
+    int negative_count = 0;
+    for (const auto& point : cloud.points) {
+        const float radius = std::hypot(point.y, point.z);
+        if (point.x >= high) {
+            positive_radius += radius;
+            ++positive_count;
+        } else if (point.x <= low) {
+            negative_radius += radius;
+            ++negative_count;
+        }
+    }
+    if (positive_count > 0 && negative_count > 0 &&
+        negative_radius / negative_count > positive_radius / positive_count * 1.08) {
+        for (auto& point : cloud.points) {
+            point.x = -point.x;
+            point.y = -point.y;
+        }
+    }
+
+    const Bounds centered = boundsOf(cloud);
+    const Eigen::Vector3f origin = 0.5f * (centered.min_pt + centered.max_pt);
+    for (auto& point : cloud.points) {
+        point.x -= origin.x();
+        point.y -= origin.y();
+        point.z -= origin.z();
+    }
+    finishCloud(cloud);
+}
+
+struct ScrewPlacement
+{
+    std::string name;
+    Eigen::Affine3f pose = Eigen::Affine3f::Identity();
+    float yaw_deg = 0.0f;
+    bool upper = false;
+    bool covered = false;
+};
+
+Eigen::Affine3f poseOnFloor(float x, float y, float z, float yaw_deg)
+{
+    Eigen::Affine3f pose = Eigen::Affine3f::Identity();
+    const float yaw = yaw_deg * kPi / 180.0f;
+    pose.linear() = Eigen::AngleAxisf(yaw, Eigen::Vector3f::UnitZ()).toRotationMatrix();
+    pose.translation() = Eigen::Vector3f(x, y, z);
+    return pose;
+}
+
+std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
+{
+    const Bounds bounds = boundsOf(model);
+    const float length = bounds.max_pt.x() - bounds.min_pt.x();
+    const float height = bounds.max_pt.z() - bounds.min_pt.z();
+    const float rest_z = -bounds.min_pt.z();
+    const float top_z = rest_z + height * 0.97f;
+    const float pitch_y = std::max(height, 1.0f) * 2.3f;
+
+    struct Spec
+    {
+        const char* name;
+        float x;
+        float y;
+        float z;
+        float yaw;
+        bool upper;
+        bool covered;
+    };
+    const Spec specs[] = {
+        {"lower-a", 0.0f, 0.0f, rest_z, 0.0f, false, true},
+        {"lower-b", 0.0f, pitch_y, rest_z, 6.0f, false, true},
+        {"lower-c", length * 1.25f, pitch_y * 0.15f, rest_z, 90.0f, false, false},
+        {"lower-d", -length * 0.05f, pitch_y * 2.15f, rest_z, -18.0f, false, false},
+        {"upper-a", 3.0f, 1.0f, top_z, 14.0f, true, false},
+        {"upper-b", -2.0f, pitch_y + 1.0f, top_z, -8.0f, true, false},
+    };
+
+    std::vector<ScrewPlacement> placements;
+    placements.reserve(std::size(specs));
+    for (const auto& spec : specs) {
+        ScrewPlacement placement;
+        placement.name = spec.name;
+        placement.yaw_deg = spec.yaw;
+        placement.upper = spec.upper;
+        placement.covered = spec.covered;
+        placement.pose = poseOnFloor(spec.x, spec.y, spec.z, spec.yaw);
+        placements.push_back(std::move(placement));
+    }
+    return placements;
+}
+
+void appendTransformed(ct::Cloud& dest, const ct::Cloud& model, const Eigen::Affine3f& pose)
+{
+    for (const auto& point : model.points) {
+        const Eigen::Vector3f transformed = pose * Eigen::Vector3f(point.x, point.y, point.z);
+        dest.push_back(makePoint(transformed.x(), transformed.y(), transformed.z(), point.r, point.g, point.b));
+    }
+}
+
+void addGridFace(ct::Cloud& cloud, int fixed_axis, float fixed_value,
+                 float a0, float a1, float b0, float b1, float step)
+{
+    const int axis_a = (fixed_axis + 1) % 3;
+    const int axis_b = (fixed_axis + 2) % 3;
+    for (float a = a0; a <= a1 + 1.0e-3f; a += step) {
+        for (float b = b0; b <= b1 + 1.0e-3f; b += step) {
+            float xyz[3] = {0.0f, 0.0f, 0.0f};
+            xyz[fixed_axis] = fixed_value;
+            xyz[axis_a] = a;
+            xyz[axis_b] = b;
+            cloud.push_back(makePoint(xyz[0], xyz[1], xyz[2], 150, 152, 158));
+        }
+    }
+}
+
+ct::Cloud::Ptr makeBox(const ct::Cloud& model, const std::vector<ScrewPlacement>& placements)
+{
+    bool any = false;
+    Eigen::Vector3f min_pt = Eigen::Vector3f::Zero();
+    Eigen::Vector3f max_pt = Eigen::Vector3f::Zero();
+    for (const auto& placement : placements) {
+        for (const auto& point : model.points) {
+            const Eigen::Vector3f transformed = placement.pose * Eigen::Vector3f(point.x, point.y, point.z);
+            if (!any) {
+                min_pt = max_pt = transformed;
+                any = true;
+            } else {
+                min_pt = min_pt.cwiseMin(transformed);
+                max_pt = max_pt.cwiseMax(transformed);
+            }
+        }
+    }
+    constexpr float kMargin = 30.0f;
+    constexpr float kStep = 3.0f;
+    const float x0 = min_pt.x() - kMargin;
+    const float x1 = max_pt.x() + kMargin;
+    const float y0 = min_pt.y() - kMargin;
+    const float y1 = max_pt.y() + kMargin;
+    const float z1 = max_pt.z() + 18.0f;
+
+    auto cloud = ct::Cloud::Ptr(new ct::Cloud);
+    addGridFace(*cloud, 2, 0.0f, x0, x1, y0, y1, kStep);
+    addGridFace(*cloud, 0, x0, y0, y1, 0.0f, z1, kStep);
+    addGridFace(*cloud, 0, x1, y0, y1, 0.0f, z1, kStep);
+    addGridFace(*cloud, 1, y0, 0.0f, z1, x0, x1, kStep);
+    addGridFace(*cloud, 1, y1, 0.0f, z1, x0, x1, kStep);
+    finishCloud(*cloud);
+    cloud->setId("box");
+    return cloud;
+}
+
+ct::Cloud::Ptr makeScene(const ct::Cloud& model, const std::vector<ScrewPlacement>& placements,
+                         const ct::Cloud& box)
+{
+    auto scene = ct::Cloud::Ptr(new ct::Cloud(box));
+    for (const auto& placement : placements)
+        appendTransformed(*scene, model, placement.pose);
+    finishCloud(*scene);
+    scene->setId("screw-box-scene");
+    return scene;
+}
+
+void paint(ct::Cloud& cloud, int r, int g, int b)
+{
+    for (auto& point : cloud.points) {
+        point.r = static_cast<std::uint8_t>(r);
+        point.g = static_cast<std::uint8_t>(g);
+        point.b = static_cast<std::uint8_t>(b);
+    }
+}
+
+pcl::PointCloud<ct::PointXYZRGBN>::ConstPtr asPcl(const ct::Cloud::Ptr& cloud)
+{
+    return pcl::PointCloud<ct::PointXYZRGBN>::ConstPtr(
+        cloud, static_cast<const pcl::PointCloud<ct::PointXYZRGBN>*>(cloud.get()));
+}
+
+void addColoredCloud(pcl::visualization::PCLVisualizer& viewer, const ct::Cloud::Ptr& cloud,
+                     const std::string& id, int r, int g, int b, int point_size)
+{
+    pcl::visualization::PointCloudColorHandlerCustom<ct::PointXYZRGBN> color(asPcl(cloud), r, g, b);
+    viewer.addPointCloud<ct::PointXYZRGBN>(asPcl(cloud), color, id);
+    viewer.setPointCloudRenderingProperties(pcl::visualization::PCL_VISUALIZER_POINT_SIZE, point_size, id);
+}
+
+void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewPlacement>& placements,
+                 const ct::Cloud::Ptr& box, const std::filesystem::path& directory, bool show)
+{
+    if (result.objects.empty())
+        throw std::runtime_error("没有可显示的螺丝");
+
+    auto merged = ct::Cloud::Ptr(new ct::Cloud(*box));
+    pcl::visualization::PCLVisualizer viewer("screw stack", true);
+    viewer.setWindowName("screw stack overlap");
+    viewer.setBackgroundColor(0.09, 0.11, 0.24);
+    viewer.setShowFPS(false);
+    viewer.setSize(1400, 900);
+    addColoredCloud(viewer, box, "box", 150, 152, 158, 2);
+
+    Eigen::Vector3f min_pt = result.objects.front().center;
+    Eigen::Vector3f max_pt = min_pt;
+    for (size_t i = 0; i < result.objects.size(); ++i) {
+        const auto& object = result.objects[i];
+        if (!object.cloud || object.cloud->empty())
+            continue;
+        const bool covered = !object.kept;
+        const int red = covered ? 230 : 30;
+        const int green = covered ? 40 : 210;
+        const int blue = 40;
+        auto colored = ct::Cloud::Ptr(new ct::Cloud(*object.cloud));
+        paint(*colored, red, green, blue);
+        for (const auto& point : colored->points)
+            merged->push_back(point);
+
+        const std::string id = "screw-" + std::to_string(i);
+        addColoredCloud(viewer, colored, id, red, green, blue, 4);
+
+        std::ostringstream label;
+        label << std::fixed << std::setprecision(2) << placements[i].name << " " << object.overlap_ratio;
+        pcl::PointXYZ text_point;
+        text_point.x = object.center.x();
+        text_point.y = object.center.y() + 8.0f;
+        text_point.z = object.center.z() + 14.0f;
+        const std::string text_id = id + "-label";
+        viewer.addText3D(label.str(), text_point, 2.8, red / 255.0, green / 255.0, blue / 255.0, text_id);
+
+        min_pt = min_pt.cwiseMin(object.center);
+        max_pt = max_pt.cwiseMax(object.center);
+    }
+    finishCloud(*merged);
+    saveBinaryPly(directory / "screw_stack_colored.ply", *merged);
+
+    const Bounds box_bounds = boundsOf(*box);
+    viewer.addCube(box_bounds.min_pt.x(), box_bounds.max_pt.x(),
+                   box_bounds.min_pt.y(), box_bounds.max_pt.y(),
+                   box_bounds.min_pt.z(), box_bounds.max_pt.z(),
+                   0.65, 0.67, 0.72, "box-wire");
+    viewer.setShapeRenderingProperties(pcl::visualization::PCL_VISUALIZER_REPRESENTATION,
+                                       pcl::visualization::PCL_VISUALIZER_REPRESENTATION_WIREFRAME,
+                                       "box-wire");
+    viewer.setShapeRenderingProperties(pcl::visualization::PCL_VISUALIZER_OPACITY, 0.45, "box-wire");
+    viewer.addCoordinateSystem(18.0, box_bounds.min_pt.x(), box_bounds.min_pt.y(), 0.0f, "axes");
+    viewer.addText("green = not covered", 16, 70, 18, 0.25, 0.95, 0.30, "legend-green");
+    viewer.addText("red = covered", 16, 42, 18, 0.95, 0.28, 0.22, "legend-red");
+
+    const Eigen::Vector3f look = 0.5f * (min_pt + max_pt);
+    const float span = std::max(40.0f, (max_pt - min_pt).norm());
+    const double camera_x = look.x() + span * 0.35;
+    const double camera_y = look.y() - span * 0.95;
+    const double camera_z = look.z() + span * 1.15;
+    viewer.setCameraPosition(camera_x, camera_y, camera_z, look.x(), look.y(), look.z(), 0.0, 0.0, 1.0);
+    viewer.spinOnce(30, true);
+    viewer.setCameraPosition(camera_x, camera_y, camera_z, look.x(), look.y(), look.z(), 0.0, 0.0, 1.0);
+    viewer.setCameraClipDistances(0.5, 4000.0);
+    viewer.spinOnce(40, true);
+
+    const std::filesystem::path screenshot = directory / "screw_stack.png";
+    viewer.saveScreenshot(screenshot.string());
+    std::cout << "VTK 截图 " << screenshot << "\n";
+    std::cout << "着色 PLY " << (directory / "screw_stack_colored.ply") << "\n";
+
+    if (show) {
+        std::cout << "VTK 窗口已打开，关闭窗口后程序退出。\n";
+        viewer.spin();
+    }
+    // 不调用 close()。VTK 9 里 close() 会 Finalize 窗口，析构时 DestroyTimer 会崩溃。
+}
+
+void printUsage()
+{
+    std::cout
+        << "用法: screw_stack_example [screw.ply] [--show] [--keep-origin] [--out 目录]\n"
+        << "  不传 ply 时生成一颗毫米单位的圆柱头螺丝。\n"
+        << "  --show         打开 PCL VTK 窗口并可旋转。\n"
+        << "  --keep-origin  不把模板对齐到 X 轴、不把包围盒中心移到原点。\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        std::filesystem::path model_path;
+        std::filesystem::path output = std::getenv("SCREW_VIS_DIR") ? std::getenv("SCREW_VIS_DIR") : "screw-vis";
+        bool show = false;
+        bool keep_origin = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--help" || arg == "-h") {
+                printUsage();
+                return 0;
+            }
+            if (arg == "--show") {
+                show = true;
+            } else if (arg == "--keep-origin") {
+                keep_origin = true;
+            } else if (arg == "--out") {
+                if (i + 1 >= argc)
+                    throw std::runtime_error("--out 需要目录");
+                output = argv[++i];
+            } else if (!arg.empty() && arg[0] != '-') {
+                model_path = arg;
+            } else {
+                throw std::runtime_error("未知参数: " + arg);
+            }
+        }
+        std::filesystem::create_directories(output);
+
+        ct::Cloud::Ptr model;
+        if (model_path.empty()) {
+            const auto generated = makeCapScrew();
+            const auto template_path = output / "screw_template.ply";
+            saveBinaryPly(template_path, *generated);
+            model = loadPly(template_path);
+            expect(model->size() == generated->size(), "生成的螺丝 PLY 读回后点数不一致");
+            std::cout << "使用生成的螺丝模板 " << template_path << "，" << model->size() << " 点\n";
+        } else {
+            model = loadPly(model_path);
+            std::cout << "读取螺丝 PLY " << model_path << "，" << model->size() << " 点\n";
+        }
+        if (!keep_origin)
+            alignScrewToX(*model);
+
+        const Bounds model_bounds = boundsOf(*model);
+        const float model_length = model_bounds.max_pt.x() - model_bounds.min_pt.x();
+        std::cout << std::fixed << std::setprecision(2)
+                  << "模板范围 x[" << model_bounds.min_pt.x() << ", " << model_bounds.max_pt.x()
+                  << "] y[" << model_bounds.min_pt.y() << ", " << model_bounds.max_pt.y()
+                  << "] z[" << model_bounds.min_pt.z() << ", " << model_bounds.max_pt.z()
+                  << "] mm\n";
+        expect(model_length > 5.0f, "模板最长边过短。示例按毫米放置；若点云以米存储，请先乘 1000");
+
+        const std::vector<ScrewPlacement> placements = layoutScrews(*model);
+        const ct::Cloud::Ptr box = makeBox(*model, placements);
+        const ct::Cloud::Ptr scene = makeScene(*model, placements, *box);
+
+        std::vector<Eigen::Affine3f> poses;
+        poses.reserve(placements.size());
+        std::cout << "已知位姿（平移是螺丝中心，yaw 绕世界 Z）\n";
+        for (const auto& placement : placements) {
+            poses.push_back(placement.pose);
+            const Eigen::Vector3f origin = placement.pose.translation();
+            std::cout << "  " << placement.name
+                      << "  x=" << origin.x() << " y=" << origin.y() << " z=" << origin.z()
+                      << " yaw=" << placement.yaw_deg
+                      << (placement.upper ? "  上层" : "  下层")
+                      << (placement.covered ? "  期望压住" : "  期望未压住") << "\n";
+        }
+
+        ct::OverlapParameters parameters = ct::RemoveOverlappedObjects::presetLite(ct::LengthUnit::Millimeter);
+        parameters.depth_axis = ct::DepthAxis::NegZ;
+        parameters.pixel_size = 1.0f;
+        parameters.pixel_size_mode = ct::PixelSizeMode::Manual;
+        parameters.overlap_ratio_threshold = 0.30f;
+        parameters.depth_margin = 1.0f;
+        parameters.scene_removal_radius = 3.0f;
+        parameters.projection_policy = ct::ProjectionPolicy::CoveredByCloser;
+        parameters.sort_mode = ct::OverlapSortMode::NearestCamera;
+
+        const ct::OverlapFilterResult result =
+            ct::RemoveOverlappedObjects(parameters).filter(model, poses, scene);
+
+        std::cout << "压叠结果  像素 " << result.used_pixel_size << " mm，阈值 0.30\n";
+        expect(result.objects.size() == placements.size(), "结果数量与螺丝数量不一致");
+        for (size_t i = 0; i < result.objects.size(); ++i) {
+            const auto& object = result.objects[i];
+            std::cout << "  [" << object.index << "] " << placements[i].name
+                      << "  ratio=" << std::setprecision(3) << object.overlap_ratio
+                      << (object.kept ? "  未压住" : "  压住")
+                      << "  covered_by=" << object.covered_by
+                      << "  depth=" << std::setprecision(2) << object.depth << "\n";
+            expect(object.valid, placements[i].name + " 无效");
+            expect(object.kept != placements[i].covered, placements[i].name + " 的压叠判断与期望不一致");
+            if (placements[i].covered)
+                expect(object.covered_by >= 0, placements[i].name + " 应被另一颗螺丝压住，而不是被盒子压住");
+            else
+                expect(object.overlap_ratio < 0.30f, placements[i].name + " 未压住但比例超过阈值");
+        }
+
+        std::cout << "保留顺序（靠近相机的在前）:";
+        for (int index : result.kept_order)
+            std::cout << " " << placements[static_cast<size_t>(index)].name;
+        std::cout << "\n去掉:";
+        for (int index : result.removed)
+            std::cout << " " << placements[static_cast<size_t>(index)].name;
+        std::cout << "\n";
+
+        if (!result.kept_order.empty()) {
+            expect(placements[static_cast<size_t>(result.kept_order.front())].upper,
+                   "靠近相机的第一颗应是上层螺丝");
+        }
+
+        showWithVtk(result, placements, box, output, show);
+        const auto screenshot_size = std::filesystem::file_size(output / "screw_stack.png");
+        expect(screenshot_size > 1000, "VTK 截图没有写出有效图像");
+
+        if (g_failures != 0) {
+            std::cerr << g_failures << " 项检查未通过\n";
+            return 1;
+        }
+        std::cout << "螺丝堆叠检查通过。绿色是未压住的螺丝，红色是被压住的螺丝。\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
+    }
+}
