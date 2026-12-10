@@ -1,6 +1,6 @@
 /**
  * @file screw_stack_example.cpp
- * @brief 把多颗螺丝按已知位姿放进盒子，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
+ * @brief 把十六颗螺丝按已知位姿放进盒子，测试压叠过滤，并用 PCL 的 VTK 窗口显示。
  *
  * 点云单位是毫米。螺丝轴沿 X，头部在 +X，与常见的 PLY 螺丝模板一致。
  * 盒子里 Z 朝上，相机在上方，所以使用 DepthAxis::NegZ：Z 更大的螺丝压住下面的螺丝。
@@ -532,37 +532,63 @@ std::vector<ScrewPlacement> layoutScrews(const ct::Cloud& model)
     const float height = bounds.max_pt.z() - bounds.min_pt.z();
     const float rest_z = -bounds.min_pt.z();
     const float top_z = rest_z + height * 0.97f;
-    const float pitch_y = std::max(height, 1.0f) * 2.3f;
+    const float pitch_x = length * 1.32f;
+    const float pitch_y = height * 2.50f;
 
-    struct Spec
+    // 3 列 × 4 行贴在盒底，共 12 颗。其中 4 颗上面再放一颗已知位姿的上层螺丝，合计 16 颗。
+    // 列距、行距大于螺丝的投影尺寸，避免旁边的螺丝被算进压叠。
+    struct Floor
     {
-        const char* name;
-        float x;
-        float y;
-        float z;
+        int col;
+        int row;
         float yaw;
-        bool upper;
         bool covered;
+        float upper_yaw;
+        float upper_dx;
+        float upper_dy;
     };
-    const Spec specs[] = {
-        {"lower-a", 0.0f, 0.0f, rest_z, 0.0f, false, true},
-        {"lower-b", 0.0f, pitch_y, rest_z, 6.0f, false, true},
-        {"lower-c", length * 1.25f, pitch_y * 0.15f, rest_z, 90.0f, false, false},
-        {"lower-d", -length * 0.05f, pitch_y * 2.15f, rest_z, -18.0f, false, false},
-        {"upper-a", 3.0f, 1.0f, top_z, 14.0f, true, false},
-        {"upper-b", -2.0f, pitch_y + 1.0f, top_z, -8.0f, true, false},
+    const Floor floors[] = {
+        {0, 0, 0.0f, true, 12.0f, 2.0f, 0.5f},
+        {1, 0, -5.0f, false, 0.0f, 0.0f, 0.0f},
+        {2, 0, 4.0f, true, -10.0f, -1.5f, 0.4f},
+        {0, 1, 6.0f, false, 0.0f, 0.0f, 0.0f},
+        {1, 1, -3.0f, true, 8.0f, 1.2f, -0.6f},
+        {2, 1, 2.0f, false, 0.0f, 0.0f, 0.0f},
+        {0, 2, -6.0f, false, 0.0f, 0.0f, 0.0f},
+        {1, 2, 5.0f, false, 0.0f, 0.0f, 0.0f},
+        {2, 2, -2.0f, true, 11.0f, -1.8f, 0.7f},
+        {0, 3, 3.0f, false, 0.0f, 0.0f, 0.0f},
+        {1, 3, -4.0f, false, 0.0f, 0.0f, 0.0f},
+        {2, 3, 7.0f, false, 0.0f, 0.0f, 0.0f},
     };
 
     std::vector<ScrewPlacement> placements;
-    placements.reserve(std::size(specs));
-    for (const auto& spec : specs) {
-        ScrewPlacement placement;
-        placement.name = spec.name;
-        placement.yaw_deg = spec.yaw;
-        placement.upper = spec.upper;
-        placement.covered = spec.covered;
-        placement.pose = poseOnFloor(spec.x, spec.y, spec.z, spec.yaw);
-        placements.push_back(std::move(placement));
+    placements.reserve(std::size(floors) + 4);
+    int lower_index = 1;
+    for (const auto& floor : floors) {
+        ScrewPlacement lower;
+        lower.name = "L" + std::to_string(lower_index++);
+        lower.yaw_deg = floor.yaw;
+        lower.upper = false;
+        lower.covered = floor.covered;
+        lower.pose = poseOnFloor(static_cast<float>(floor.col) * pitch_x,
+                                 static_cast<float>(floor.row) * pitch_y,
+                                 rest_z, floor.yaw);
+        placements.push_back(std::move(lower));
+    }
+    int upper_index = 1;
+    for (const auto& floor : floors) {
+        if (!floor.covered)
+            continue;
+        ScrewPlacement upper;
+        upper.name = "U" + std::to_string(upper_index++);
+        upper.yaw_deg = floor.upper_yaw;
+        upper.upper = true;
+        upper.covered = false;
+        upper.pose = poseOnFloor(static_cast<float>(floor.col) * pitch_x + floor.upper_dx,
+                                 static_cast<float>(floor.row) * pitch_y + floor.upper_dy,
+                                 top_z, floor.upper_yaw);
+        placements.push_back(std::move(upper));
     }
     return placements;
 }
@@ -700,7 +726,7 @@ void showWithVtk(const ct::OverlapFilterResult& result, const std::vector<ScrewP
         text_point.y = object.center.y() + 8.0f;
         text_point.z = object.center.z() + 14.0f;
         const std::string text_id = id + "-label";
-        viewer.addText3D(label.str(), text_point, 2.8, red / 255.0, green / 255.0, blue / 255.0, text_id);
+        viewer.addText3D(label.str(), text_point, 4.0, red / 255.0, green / 255.0, blue / 255.0, text_id);
 
         min_pt = min_pt.cwiseMin(object.center);
         max_pt = max_pt.cwiseMax(object.center);
@@ -809,6 +835,7 @@ int main(int argc, char** argv)
         expect(model_length > 5.0f, "模板最长边过短。示例按毫米放置；若点云以米存储，请先乘 1000");
 
         const std::vector<ScrewPlacement> placements = layoutScrews(*model);
+        expect(placements.size() == 16, "盒子里应放十六颗螺丝");
         const ct::Cloud::Ptr box = makeBox(*model, placements);
         const ct::Cloud::Ptr scene = makeScene(*model, placements, *box);
 
