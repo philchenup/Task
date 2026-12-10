@@ -1,0 +1,230 @@
+&ACCESS RVO
+&REL 2
+&COMMENT Robot weld status
+DEF  kuka2pc ( )
+
+  DECL INT i
+  DECL INT iDtMs
+  DECL INT iSample
+  DECL INT iBeat
+  DECL BOOL bLastAlive
+  DECL REAL rA[6]
+  DECL REAL rE[3]
+  DECL REAL rV[6]
+  DECL REAL rVE[3]
+  DECL REAL rLastA[6]
+  DECL REAL rLastE[3]
+  DECL REAL rLastV[6]
+  DECL REAL rLastVE[3]
+
+  ;FOLD INIT
+  $TIMER_STOP[20] = FALSE
+  $TIMER[20] = 0
+  $TIMER_STOP[22] = FALSE
+  $TIMER[22] = 0
+  bLastAlive = RS_PC_ALIVE
+  iSample = 0
+  iBeat = 0
+  FOR i = 1 TO 6
+    rLastA[i] = 0.0
+    rLastV[i] = 0.0
+  ENDFOR
+  FOR i = 1 TO 3
+    rLastE[i] = 0.0
+    rLastVE[i] = 0.0
+  ENDFOR
+  ;ENDFOLD (INIT)
+
+  LOOP
+    WAIT FOR NOT($POWER_FAIL)
+
+    ;FOLD USER PLC
+    rA[1] = $AXIS_ACT.A1
+    rA[2] = $AXIS_ACT.A2
+    rA[3] = $AXIS_ACT.A3
+    rA[4] = $AXIS_ACT.A4
+    rA[5] = $AXIS_ACT.A5
+    rA[6] = $AXIS_ACT.A6
+    rE[1] = $AXIS_ACT.E1
+    rE[2] = $AXIS_ACT.E2
+    rE[3] = $AXIS_ACT.E3
+
+    RG_E1 = SpRealToBits(rE[1])
+    RG_E2 = SpRealToBits(rE[2])
+    RG_E3 = SpRealToBits(rE[3])
+
+    RG_SJ1 = SpRealToBits(rA[1])
+    RG_SJ2 = SpRealToBits(rA[2])
+    RG_SJ3 = SpRealToBits(rA[3])
+    RG_SJ4 = SpRealToBits(rA[4])
+    RG_SJ5 = SpRealToBits(rA[5])
+    RG_SJ6 = SpRealToBits(rA[6])
+
+    IF TOOL_BASE_ENSURE THEN
+      RG_X = SpRealToBits($POS_ACT.X)
+      RG_Y = SpRealToBits($POS_ACT.Y)
+      RG_Z = SpRealToBits($POS_ACT.Z)
+      RG_A = SpRealToBits($POS_ACT.A)
+      RG_B = SpRealToBits($POS_ACT.B)
+      RG_C = SpRealToBits($POS_ACT.C)
+    ENDIF
+
+    RG_OV_PRO = $OV_PRO
+    RG_ACT_TOOL = WT_TOOL
+    RG_ACT_BASE = WT_BASE
+    RG_APP_ERR = WT_ERR
+
+    SWITCH $MODE_OP
+    CASE #T1
+      RG_MODE_OP = 1
+    CASE #T2
+      RG_MODE_OP = 2
+    CASE #AUT
+      RG_MODE_OP = 3
+    CASE #EX
+      RG_MODE_OP = 4
+    DEFAULT
+      RG_MODE_OP = 0
+    ENDSWITCH
+
+    SWITCH $PRO_STATE1
+    CASE #P_FREE
+      RG_PRO_STATE = 1
+    CASE #P_RESET
+      RG_PRO_STATE = 2
+    CASE #P_ACTIVE
+      RG_PRO_STATE = 3
+    CASE #P_STOP
+      RG_PRO_STATE = 4
+    CASE #P_END
+      RG_PRO_STATE = 5
+    DEFAULT
+      RG_PRO_STATE = 0
+    ENDSWITCH
+
+    RG_DRIVES_ON = $PERI_RDY
+    RG_MOVE_ENABLE = $MOVE_ENABLE
+    RG_STOPMESS = $STOPMESS
+    RG_ROBOT_READY = $PERI_RDY AND $MOVE_ENABLE AND NOT($STOPMESS)
+
+    IF RS_PC_ALIVE <> bLastAlive THEN
+      bLastAlive = RS_PC_ALIVE
+      $TIMER[22] = 0
+    ENDIF
+    RG_PC_LINK_OK = $TIMER[22] < 2000
+
+    iBeat = iBeat + 1
+    IF iBeat > 65535 THEN
+      iBeat = 0
+    ENDIF
+    RG_HEARTBEAT = iBeat
+
+    WG_ARC_STABILITY = DI_ArcStability
+    WG_PS_READY = DI_WeldingPSReady
+    WG_WELDING_PROCESSING = DI_ArcStability
+    WG_REAL_VOLTAGE = GI_RealVoltage
+    WG_REAL_CURRENT = GI_RealCurrent
+    WG_REAL_WIRE_SPEED = GI_RealWireSpeed
+
+    ; welder outputs have a single writer. During a task the arc follows
+    ; pc2kuka.src, otherwise the manual commands from the PC pass through.
+    IF TC_TASK_BUSY THEN
+      EWM_EXTERNAL_CTRL_ENABLE = TRUE
+      EWM_WELD_MODE = TRUE
+      EWM_ROBOTOK = TRUE
+      EWM_GAS = WT_GAS_REQ
+      EWM_WELDING = WT_ARC_REQ
+      EWM_WELD_JOB = WT_ACT_JOB
+      EWM_WIRE_SPEED = WT_ACT_WIRE
+      EWM_WELD_PROGRAM = 0
+      EWM_MONITOR = TRUE
+      EWM_WELD_SIMULATION = FALSE
+      EWM_WIRE_FEEDING = FALSE
+      EWM_POS_FIND = FALSE
+      EWM_WIRE_RUN = FALSE
+      EWM_HANDLE_MODE1 = FALSE
+      EWM_HANDLE_MODE2 = FALSE
+    ELSE
+      EWM_EXTERNAL_CTRL_ENABLE = PLC_EWM_EXTERNAL_CTRL
+      EWM_WELD_MODE = PLC_EWM_WELD_MODE
+      EWM_ROBOTOK = PLC_EWM_ROBOTOK
+      EWM_GAS = PLC_EWM_GAS
+      EWM_WELDING = PLC_EWM_WELDING
+      EWM_WELD_JOB = PLC_EWM_WELD_JOB
+      EWM_WIRE_SPEED = PLC_EWM_WIRE_SPEED
+      EWM_WELD_PROGRAM = PLC_EWM_WELD_PROGRAM
+      EWM_MONITOR = PLC_EWM_MONITOR
+      EWM_WELD_SIMULATION = PLC_EWM_WELD_SIMULATION
+      EWM_WIRE_FEEDING = PLC_EWM_WIRE_FEEDING
+      EWM_POS_FIND = PLC_EWM_POS_FIND
+      EWM_WIRE_RUN = PLC_EWM_WIRE_RUN
+      EWM_HANDLE_MODE1 = PLC_EWM_HANDLE_MODE1
+      EWM_HANDLE_MODE2 = PLC_EWM_HANDLE_MODE2
+    ENDIF
+    ;ENDFOLD (USER PLC)
+
+  ENDLOOP
+
+END
+
+DEFFCT INT SpRealToBits(rVal:IN)
+  ; Submit-only copy of RealToBits. Calls SpPow2, not Pow2.
+  DECL REAL rVal
+  DECL REAL rAbs
+  DECL INT nSign
+  DECL INT nExp
+  DECL INT nMant
+  DECL INT nRaw
+
+  nSign = 0
+  rAbs = rVal
+  IF rAbs < 0.0 THEN
+    nSign = 1
+    rAbs = -rAbs
+  ENDIF
+  IF rAbs < SpPow2(-126) THEN
+    RETURN 0
+  ENDIF
+  nExp = 127
+  WHILE rAbs >= 2.0
+    rAbs = rAbs / 2.0
+    nExp = nExp + 1
+  ENDWHILE
+  WHILE rAbs < 1.0
+    rAbs = rAbs * 2.0
+    nExp = nExp - 1
+  ENDWHILE
+  IF nExp > 254 THEN
+    nExp = 254
+    rAbs = 1.9999999
+  ENDIF
+  nMant = (rAbs - 1.0) * 8388608.0
+  IF nMant > 8388607 THEN
+    nMant = 8388607
+  ENDIF
+  nRaw = nExp * 8388608 + nMant
+  IF nSign == 1 THEN
+    nRaw = nRaw B_OR (B_NOT 2147483647)
+  ENDIF
+  RETURN nRaw
+ENDFCT
+
+DEFFCT REAL SpPow2(nE:IN)
+  ; Submit-only copy of Pow2. The robot interpreter keeps the original.
+  DECL INT nE
+  DECL INT i
+  DECL REAL r
+
+  r = 1.0
+  IF nE > 0 THEN
+    FOR i = 1 TO nE
+      r = r * 2.0
+    ENDFOR
+  ENDIF
+  IF nE < 0 THEN
+    FOR i = 1 TO -nE
+      r = r / 2.0
+    ENDFOR
+  ENDIF
+  RETURN r
+ENDFCT
