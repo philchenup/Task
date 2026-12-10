@@ -156,35 +156,35 @@ DEF  SPS ( )
       ENDIF
     ENDIF
 
-    RG_AXIS_VEL = RealToBits(rAxisVel)
-    RG_AXIS_ACC = RealToBits(rAxisAcc)
-    RG_EXT_AXIS_VEL = RealToBits(rExtVel)
-    RG_EXT_AXIS_ACC = RealToBits(rExtAcc)
+    RG_AXIS_VEL = SpRealToBits(rAxisVel)
+    RG_AXIS_ACC = SpRealToBits(rAxisAcc)
+    RG_EXT_AXIS_VEL = SpRealToBits(rExtVel)
+    RG_EXT_AXIS_ACC = SpRealToBits(rExtAcc)
 
-    RG_E1 = RealToBits(rE[1])
-    RG_E2 = RealToBits(rE[2])
-    RG_E3 = RealToBits(rE[3])
-    RG_E4 = RealToBits($AXIS_ACT.E4)
-    RG_E5 = RealToBits($AXIS_ACT.E5)
-    RG_E6 = RealToBits($AXIS_ACT.E6)
+    RG_E1 = SpRealToBits(rE[1])
+    RG_E2 = SpRealToBits(rE[2])
+    RG_E3 = SpRealToBits(rE[3])
+    RG_E4 = SpRealToBits($AXIS_ACT.E4)
+    RG_E5 = SpRealToBits($AXIS_ACT.E5)
+    RG_E6 = SpRealToBits($AXIS_ACT.E6)
 
-    RG_SJ1 = RealToBits(rA[1])
-    RG_SJ2 = RealToBits(rA[2])
-    RG_SJ3 = RealToBits(rA[3])
-    RG_SJ4 = RealToBits(rA[4])
-    RG_SJ5 = RealToBits(rA[5])
-    RG_SJ6 = RealToBits(rA[6])
+    RG_SJ1 = SpRealToBits(rA[1])
+    RG_SJ2 = SpRealToBits(rA[2])
+    RG_SJ3 = SpRealToBits(rA[3])
+    RG_SJ4 = SpRealToBits(rA[4])
+    RG_SJ5 = SpRealToBits(rA[5])
+    RG_SJ6 = SpRealToBits(rA[6])
 
-    RG_X = RealToBits($POS_ACT.X)
-    RG_Y = RealToBits($POS_ACT.Y)
-    RG_Z = RealToBits($POS_ACT.Z)
-    RG_A = RealToBits($POS_ACT.A)
-    RG_B = RealToBits($POS_ACT.B)
-    RG_C = RealToBits($POS_ACT.C)
+    RG_X = SpRealToBits($POS_ACT.X)
+    RG_Y = SpRealToBits($POS_ACT.Y)
+    RG_Z = SpRealToBits($POS_ACT.Z)
+    RG_A = SpRealToBits($POS_ACT.A)
+    RG_B = SpRealToBits($POS_ACT.B)
+    RG_C = SpRealToBits($POS_ACT.C)
 
     RG_STATUS_S = $POS_ACT.S
     RG_STATUS_T = $POS_ACT.T
-    RG_TCP_VEL = RealToBits($VEL_ACT * 1000.0)
+    RG_TCP_VEL = SpRealToBits($VEL_ACT * 1000.0)
     RG_OV_PRO = $OV_PRO
     RG_ACT_TOOL = WT_TOOL
     RG_ACT_BASE = WT_BASE
@@ -286,3 +286,47 @@ DEF  SPS ( )
   ENDLOOP
 
 END
+
+DEFFCT INT SpRealToBits(rVal:IN)
+  ; Submit-only copy of RealToBits. The robot interpreter calls BitsToReal,
+  ; and both used to enter Pow2 at the same time. This copy does not.
+  DECL REAL rVal
+  DECL REAL rAbs
+  DECL INT nSign
+  DECL INT nExp
+  DECL INT nMant
+  DECL INT nRaw
+
+  nSign = 0
+  rAbs = rVal
+  IF rAbs < 0.0 THEN
+    nSign = 1
+    rAbs = -rAbs
+  ENDIF
+  ; 2^-126, the smallest positive binary32 normal number
+  IF rAbs < 1.17549435E-38 THEN
+    RETURN 0
+  ENDIF
+  nExp = 127
+  WHILE rAbs >= 2.0
+    rAbs = rAbs / 2.0
+    nExp = nExp + 1
+  ENDWHILE
+  WHILE rAbs < 1.0
+    rAbs = rAbs * 2.0
+    nExp = nExp - 1
+  ENDWHILE
+  IF nExp > 254 THEN
+    nExp = 254
+    rAbs = 1.9999999
+  ENDIF
+  nMant = (rAbs - 1.0) * 8388608.0
+  IF nMant > 8388607 THEN
+    nMant = 8388607
+  ENDIF
+  nRaw = nExp * 8388608 + nMant
+  IF nSign == 1 THEN
+    nRaw = nRaw B_OR (B_NOT 2147483647)
+  ENDIF
+  RETURN nRaw
+ENDFCT
